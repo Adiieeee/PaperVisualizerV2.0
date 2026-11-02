@@ -38,6 +38,22 @@ KNOWN_ACRONYMS = {
 # Matches "<Some Capitalised Words> (ACR)" — up to 6 words before the parenthesised acronym.
 _ACRONYM_DEF_RE = re.compile(r"((?:[A-Za-z][A-Za-z0-9\-]*\s+){1,6})\(([A-Za-z][A-Za-z0-9\-]{1,9})\)")
 
+# Words an acronym usually skips: "reinforcement learning from human feedback (RLHF)".
+_ACRONYM_SKIP_WORDS = {"of", "from", "for", "the", "and", "in", "on", "to", "with", "by", "a", "an"}
+
+def _acronym_expansion(words, caps) -> Optional[List[str]]:
+    """The trailing words spelling `caps` by their initials, skipping function words that spell nothing
+    (None when they do not spell it). Walks backwards so the words nearest the "(ACR)" are used."""
+    i = len(caps) - 1
+    for j in range(len(words) - 1, -1, -1):
+        if words[j][0].upper() == caps[i]:
+            i -= 1
+            if i < 0:
+                return words[j:]
+        elif words[j].lower() not in _ACRONYM_SKIP_WORDS:
+            return None
+    return None
+
 def extract_acronyms_from_texts(texts) -> dict:
     """
     Auto-build an acronym→full-name map from the corpus by capturing each paper's own
@@ -51,11 +67,11 @@ def extract_acronyms_from_texts(texts) -> dict:
             words = m.group(1).split()
             acr = m.group(2).strip()
             caps = "".join(c for c in acr if c.isupper())
-            if len(caps) < 2 or len(words) < len(caps):
+            if len(caps) < 2:
                 continue
-            trailing = words[-len(caps):]
-            if "".join(w[0].upper() for w in trailing) == caps:
-                found.setdefault(acr.lower(), " ".join(trailing))
+            expansion = _acronym_expansion(words, caps)
+            if expansion:
+                found.setdefault(acr.lower(), " ".join(expansion))
     return found
 
 def register_acronyms(auto: dict):
