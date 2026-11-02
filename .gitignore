@@ -45,6 +45,7 @@ logs/
 # Internal documents (plans, security, internship report) — local only
 docs/SECURITY.md
 docs/LAPORAN_*.md
+docs/LONG_DOCUMENTS_NOTES.md
 
 # IDEs & OS Files
 .vscode/
