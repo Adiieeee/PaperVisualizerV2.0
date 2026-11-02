@@ -143,6 +143,9 @@ SECTION_FILTER_MIN_POSITION = 0.20
 PAPER_METADATA_PATH = "data/processed/paper_metadata.json"
 # Embedding cache of graph fact texts for rerank (query-time, derived; safe to delete at any time).
 FACT_EMBEDDINGS_PATH = "data/processed/fact_embeddings.npz"
+# Acronyms defined by the corpus itself, "Full Name (ACR)" (written by build / `corpus.py acronyms`; derived from
+# the chunks, so the resolver rebuilds them when the file is missing).
+ACRONYMS_PATH = "data/processed/acronyms.json"
 
 
 def load_paper_metadata() -> dict:
@@ -159,6 +162,20 @@ def load_paper_metadata() -> dict:
 def save_paper_metadata(metadata: dict):
     from src.security.integrity import atomic_write_json  # lazy: integrity imports config
     atomic_write_json(PAPER_METADATA_PATH, metadata, indent=2)
+
+
+def load_acronyms() -> Optional[dict]:
+    """acronym (lowercased) -> full name as written in the corpus; None when the file is missing or unreadable."""
+    try:
+        with open(ACRONYMS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_acronyms(acronyms: dict):
+    from src.security.integrity import atomic_write_json  # lazy: integrity imports config
+    atomic_write_json(ACRONYMS_PATH, acronyms, indent=2)
 
 
 def load_model_to_paper() -> dict:

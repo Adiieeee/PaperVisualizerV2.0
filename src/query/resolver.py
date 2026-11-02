@@ -7,7 +7,7 @@ from src.llm.embedding import EmbeddingClient
 from src.vectorstore.chromadb_store import ChromaStore
 from src.config import (
     CHUNK_MIN_SIMILARITY, COMMUNITY_MIN_SIMILARITY, RESOLVER_SIM_THRESHOLD, TOPIC_TERM_MIN_PAPERS,
-    TOPIC_TERM_MIN_SHARE, load_model_to_paper, load_paper_metadata,
+    TOPIC_TERM_MIN_SHARE, load_acronyms, load_model_to_paper, load_paper_metadata,
 )
 
 # Query words that signal the user wants the PAPER (not the model node): authors, affiliation,
@@ -76,10 +76,19 @@ def is_topic_only(name: str, topic_terms) -> bool:
     return not [w for w in words if len(w) > 2 and w not in topic_terms and w not in _STOPWORDS]
 
 
+def acronym_aliases(acronyms: dict, nodes, excluded=frozenset()) -> dict:
+    """acronym -> node, only for acronyms whose full name IS a node and that are not node names themselves
+    (dedup merges "RLHF" into the full name, so the graph alone no longer knows the acronym)."""
+    by_name = {n.lower(): n for n in nodes}
+    return {acr: by_name[full.lower()] for acr, full in acronyms.items()
+            if acr not in by_name and full.lower() in by_name and by_name[full.lower()] not in excluded}
+
+
 class QueryResolver:
-    # Defaults so a resolver built without __init__ (tests) behaves as if the corpus had no topic terms.
+    # Defaults so a resolver built without __init__ (tests) behaves as if the corpus had no topic terms or acronyms.
     topic_terms = frozenset()
     _topic_only = frozenset()
+    _aliases = {}
 
     def __init__(self, embed_client: EmbeddingClient, chroma_store: ChromaStore, graph: nx.Graph):
         self.embed = embed_client
@@ -92,6 +101,11 @@ class QueryResolver:
         # topic word is in nearly every question and pulled them into unrelated broad questions.
         self.topic_terms = corpus_topic_terms(m.get("title") for m in load_paper_metadata().values())
         self._topic_only = frozenset(n for n in graph.nodes() if is_topic_only(n, self.topic_terms))
+        acronyms = load_acronyms()
+        if acronyms is None:
+            from src.extraction.deduplicator import extract_acronyms_from_texts
+            acronyms = extract_acronyms_from_texts(chroma_store.chunks_collection.get(include=["documents"])["documents"])
+        self._aliases = acronym_aliases(acronyms, graph.nodes(), self._topic_only)
 
     def resolve_entity(self, query: str, sim_threshold: Optional[float] = None,
                        context_query: str = None) -> Optional[str]:
@@ -104,6 +118,7 @@ class QueryResolver:
           1. Exact match (case-insensitive)
           2. A node name appears verbatim inside the query (longest / most specific wins) —
              fixes the common case where the router returns a phrase, not just the entity
+          2.5. An acronym the corpus defines, whose full name is a node ("RLHF")
           3. Fuzzy string match (SequenceMatcher > 0.8)
           4. Vector-native: nearest graph node by LOCAL embedding similarity (semantic;
              lets "residual network" reach the "ResNet" node). Uses the vector layer to
@@ -150,6 +165,14 @@ class QueryResolver:
             print(f"Resolved '{query}' -> '{best_contained}' (name found in query)")
             return best_contained
 
+        # 2.5. Acronym of a node. Before the fuzzy/embedding layers, which only see the letters
+        # ("RLHF" -> the dataset "hh-rlhf", sim 0.85).
+        hits = self._acronym_hits(q)
+        if hits:
+            node = max(hits, key=lambda h: h[1] - h[0])[2]
+            print(f"Resolved '{query}' -> '{node}' (acronym)")
+            return node
+
         # 3. Fuzzy whole-string
         best_match, highest = None, 0.0
         for node in nodes:
@@ -184,7 +207,8 @@ class QueryResolver:
         entity, fall back to the plain `resolve_entity()` so the old behavior is unchanged.
         """
         ctx = (context_query or query).lower()
-        ql = query.strip().strip("?.!,").lower()
+        q = query.strip().strip("?.!,")
+        ql = q.lower()
         paper_mode = bool(self.model_to_paper) and any(w in ctx for w in _PAPER_CONTEXT)
 
         spans = []
@@ -194,6 +218,7 @@ class QueryResolver:
                 continue
             for m in re.finditer(_TERM_LEFT + re.escape(nl) + _TERM_RIGHT, ql):
                 spans.append((len(nl), m.start(), m.end(), node))
+        spans.extend((e - s, s, e, node) for s, e, node in self._acronym_hits(q))
         spans.sort(reverse=True)  # longest wins
 
         chosen, taken = [], []
@@ -221,6 +246,16 @@ class QueryResolver:
 
         single = self.resolve_entity(query, context_query=context_query)
         return [single] if single else []
+
+    def _acronym_hits(self, query: str) -> List[tuple]:
+        """(start, end, node) per known acronym in the query. Short ones must be written with capitals: in lowercase
+        they are usually ordinary words ("ct", "ef")."""
+        hits = []
+        for acr, node in self._aliases.items():
+            for m in re.finditer(_TERM_LEFT + re.escape(acr) + _TERM_RIGHT, query, re.IGNORECASE):
+                if len(acr) >= 4 or m.group() != acr:
+                    hits.append((m.start(), m.end(), node))
+        return hits
 
     def _match_paper_title(self, query_lower: str, nodes, min_ratio: float = 0.55,
                            min_words: int = 2) -> Optional[str]:
