@@ -303,6 +303,7 @@ python corpus.py restore sycophancy   # bring a saved corpus back
 python corpus.py reset-index          # delete build outputs but keep PDFs, metadata and the extraction archive
 python corpus.py manifest             # (re)write the integrity manifest for the active corpus
 python corpus.py audit                # read-only scan for injection-like text in the graph and chunks
+python corpus.py acronyms             # write acronyms.json from the chunks of the active corpus (no rebuild, no LLM)
 python corpus.py external-forget X    # drop the cached Wikipedia/arXiv background of entity X (or --all)
 ```
 
@@ -332,7 +333,7 @@ Current results on the 8-paper corpus:
 
 | Metric | Score |
 |---|---|
-| Retrieval (right facts retrieved) | 47/52 = 90% (original cases 38/41, held-out 9/11) |
+| Retrieval (right facts retrieved) | 49/54 = 91% (original cases 40/43, held-out 9/11) |
 | Guardrail (out-of-domain questions refused without an LLM call) | 5/5 |
 | End-to-end (final answer correct, 2 runs per case) | 146/162 = 90% (81 cases incl. 8 external-background cases at 16/16; 80% in one run before reranking and guardrails) |
 
@@ -397,6 +398,7 @@ Build outputs in `data/processed/`:
 | `extraction_cache.json` | Archived LLM extraction per chunk (reused across rebuilds) |
 | `fact_embeddings.npz` | Cached embeddings of graph facts for reranking (safe to delete) |
 | `external_cache.json` | Cached Wikipedia/arXiv background per entity (kept by `reset-index`, safe to delete) |
+| `acronyms.json` | The corpus's own "Full Name (ACR)" definitions, so "RLHF" finds its full-name node (safe to delete) |
 | `manifest.json` | Integrity manifest checked at startup |
 | `graph_visualization.html` | Standalone visualizer snapshot |
 | `similarity_debug.csv` | Every deduplication comparison, for diagnostics |
