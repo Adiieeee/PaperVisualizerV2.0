@@ -42,8 +42,10 @@ def _valid_name(name: str) -> bool:
 # extraction_cache.json: per-chunk LLM results; with this archive a restored corpus can be built without
 # re-extracting. fact_embeddings.npz: fact embedding cache for graph rerank; without it a restored corpus
 # is still correct, only the first query per node is slow. external_cache.json: Wikipedia/arXiv background
-# per entity; which page an entity maps to depends on the corpus, so it travels with it.
-OPTIONAL = ["graph_visualization.html", "extraction_cache.json", "fact_embeddings.npz", "external_cache.json"]
+# per entity; which page an entity maps to depends on the corpus, so it travels with it. acronyms.json: the
+# corpus's own "Full Name (ACR)" definitions for the query resolver (rebuilt from the chunks when missing).
+OPTIONAL = ["graph_visualization.html", "extraction_cache.json", "fact_embeddings.npz", "external_cache.json",
+            "acronyms.json"]
 # Deliberately NOT backed up: similarity_debug*.csv (diagnostic log, large, not used at runtime)
 
 
@@ -159,7 +161,7 @@ def _wipe_current(verbose=True):
         f.unlink(); removed.append(str(f))
     for pattern in ("graph.graphml", "paper_metadata.json", "graph_visualization.html",
                     "similarity_debug*.csv", "checkpoint_*.json", "extraction_cache.json",
-                    "extraction_models.json", "fact_embeddings.npz", "external_cache.json"):
+                    "extraction_models.json", "fact_embeddings.npz", "external_cache.json", "acronyms.json"):
         for f in PROCESSED.glob(pattern):
             f.unlink(); removed.append(str(f))
     chroma = PROCESSED / "chroma_db"
@@ -199,7 +201,7 @@ def cmd_clear(args):
 # extraction_models.json = an old file (from before the extraction archive), cleaned up if still present.
 INDEX_ARTIFACTS = ("graph.graphml", "manifest.json", "graph_visualization.html",
                    "similarity_debug*.csv", "checkpoint_*.json", "extraction_models.json",
-                   "fact_embeddings.npz")
+                   "fact_embeddings.npz", "acronyms.json")
 
 
 def _reset_index(verbose=True):
@@ -306,6 +308,20 @@ def cmd_manifest(_args):
     print("     Jalankan perintah ini hanya bila Anda yakin korpus aktif memang dibangun dengan model tersebut.")
 
 
+def cmd_acronyms(_args):
+    """Write acronyms.json for the active corpus from its chunks (no rebuild, no LLM quota)."""
+    from src.config import save_acronyms
+    from src.extraction.deduplicator import extract_acronyms_from_texts
+    from src.vectorstore.chromadb_store import ChromaStore
+
+    if not (PROCESSED / "chroma_db").exists():
+        print("[!] chroma_db tidak ada — tidak ada korpus aktif. Jalankan 'python main.py build'.")
+        return
+    acronyms = extract_acronyms_from_texts(ChromaStore().chunks_collection.get(include=["documents"])["documents"])
+    save_acronyms(acronyms)
+    print(f"[OK] {len(acronyms)} singkatan ditulis ke acronyms.json. Restart server.py agar dipakai.")
+
+
 def cmd_audit(_args):
     """Read-only: scan graph + chunks for suspicious text. Changes nothing."""
     from typing import get_args
@@ -410,6 +426,7 @@ def main():
     p_r.add_argument("-y", "--yes", action="store_true", help="no confirmation")
 
     sub.add_parser("manifest", help="write the integrity manifest for the active corpus (no rebuild)")
+    sub.add_parser("acronyms", help="write acronyms.json for the active corpus from its chunks (no rebuild)")
     sub.add_parser("audit", help="scan graph + chunks for suspicious text (read-only)")
 
     p_e = sub.add_parser("external-forget", help="drop cached Wikipedia/arXiv background for an entity")
@@ -423,7 +440,7 @@ def main():
     if args.cmd == "external-forget" and not (args.name or args.all):
         ap.error("external-forget needs an entity name or --all")
     {"list": cmd_list, "backup": cmd_backup, "clear": cmd_clear, "restore": cmd_restore,
-     "reset-index": cmd_reset_index, "manifest": cmd_manifest, "audit": cmd_audit,
+     "reset-index": cmd_reset_index, "manifest": cmd_manifest, "acronyms": cmd_acronyms, "audit": cmd_audit,
      "external-forget": cmd_external_forget}[args.cmd](args)
 
 

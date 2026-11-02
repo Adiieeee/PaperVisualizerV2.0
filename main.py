@@ -15,7 +15,8 @@ from src.vectorstore.chromadb_store import ChromaStore
 from src.engine import GraphRAGEngine
 from src.query.graph_rerank import GraphFactReranker
 from src.config import (
-    COMMUNITY_MIN_SIZE, FACT_EMBEDDINGS_PATH, ExtractedKnowledge, LLMExtractedKnowledge, load_paper_metadata, save_paper_metadata,
+    COMMUNITY_MIN_SIZE, FACT_EMBEDDINGS_PATH, ExtractedKnowledge, LLMExtractedKnowledge, load_paper_metadata, save_acronyms,
+    save_paper_metadata,
 )
 from src.security.integrity import (
     ArtifactIntegrityError, atomic_write_json, build_manifest, chroma_stats, write_manifest,
@@ -167,7 +168,9 @@ def build_pipeline(reextract: bool = False):
     print("[PaperMeta] " + "; ".join(f"{d}: {m.get('models')}" for d, m in paper_metadata.items()))
 
     # 2b. Auto-extend the acronym dictionary from each paper's own "Full Name (ACR)" definitions.
-    register_acronyms(extract_acronyms_from_texts([c["text"] for c in chunks]))
+    acronyms = extract_acronyms_from_texts([c["text"] for c in chunks])
+    register_acronyms(acronyms)
+    save_acronyms(acronyms)  # the query resolver uses them too
 
     # ── Extraction archive: reuse valid results, extract the rest ──
     fingerprint = extraction_fingerprint()

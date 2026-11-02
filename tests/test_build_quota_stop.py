@@ -113,6 +113,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "EmbeddingClient", _FakeEmbed)
     monkeypatch.setattr(main, "load_paper_metadata", lambda: {})
     monkeypatch.setattr(main, "save_paper_metadata", lambda m: None)
+    monkeypatch.setattr(main, "save_acronyms", lambda a: None)
     monkeypatch.setattr(main, "GraphAnalytics", _FakeAnalytics)
     monkeypatch.setattr(main, "ChromaStore", _FakeChroma)
     monkeypatch.setattr(main, "build_manifest", lambda *a: {})

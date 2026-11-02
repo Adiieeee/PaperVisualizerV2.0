@@ -13,7 +13,7 @@ def tree(tmp_path, monkeypatch):
     (raw / "a.pdf").write_bytes(b"%PDF")
     for name in ("paper_metadata.json", "graph.graphml", "manifest.json", "graph_visualization.html",
                  "similarity_debug.csv", "checkpoint_extraction.json", "checkpoint_dedup.json",
-                 "extraction_models.json", "extraction_cache.json", "fact_embeddings.npz", "external_cache.json",
+                 "extraction_models.json", "extraction_cache.json", "fact_embeddings.npz", "external_cache.json", "acronyms.json",
                  ".gitkeep"):
         (processed / name).write_text("x", encoding="utf-8")
     (processed / "chroma_db").mkdir()
@@ -92,3 +92,10 @@ def test_external_forget_drops_one_entry_or_all(tmp_path, monkeypatch):
     assert list(load_cache(path)) == ["MMLU"]
     corpus.cmd_external_forget(types.SimpleNamespace(name=None, all=True))
     assert load_cache(path) == {}
+
+
+def test_acronyms_are_backed_up_and_deleted_with_the_index(tree, tmp_path, monkeypatch):
+    _, processed = tree
+    assert "acronyms.json" in corpus.OPTIONAL
+    corpus.cmd_reset_index(types.SimpleNamespace(yes=True))
+    assert not (processed / "acronyms.json").exists()
