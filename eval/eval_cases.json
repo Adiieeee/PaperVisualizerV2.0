@@ -40,6 +40,9 @@
   {"id": "resolve-paraphrase2", "q": "evaluasi sycophancy pada LLM",                                "category": "resolution", "intent": "entity", "expected_contains": ["ycEval"]},
   {"id": "resolve-mitigation",  "q": "Bagaimana cara mengurangi sikap menjilat pada chatbot?",      "category": "resolution", "intent": "entity", "expected_contains": ["interview-based"], "e2e_any": ["DPO", "steering", "fine-tun", "perspective", "perspektif", "prompt", "education", "edukasi", "interview"]},
 
+  {"id": "resolve-acronym-rlhf", "q": "Apa itu RLHF?",                                              "category": "resolution", "intent": "entity", "expected_node": "reinforcement learning from human feedback", "expected_contains": ["reinforcement learning from human feedback"], "expect_external": true, "e2e_contains": ["Wikipedia"], "e2e_any": ["human feedback", "umpan balik"]},
+  {"id": "resolve-acronym-ctrl", "q": "Paper apa yang memakai dataset hh-rlhf?",                    "category": "resolution", "intent": "entity", "expected_node": "hh-rlhf", "expected_contains": ["hh-rlhf"], "expect_external": false},
+
   {"id": "rerank-claude-find",  "q": "Apa temuan penelitian yang mengevaluasi Claude Sonnet 3.7?",  "category": "rerank",     "intent": "entity", "expected_node": "Claude Sonnet 3.7", "expected_contains": ["Correction ability", "Medical-specific models"]},
   {"id": "rerank-gemini-find",  "q": "Apa temuan terkait Gemini-1.5-Flash?",                        "category": "rerank",     "intent": "entity", "expected_node": "Gemini-1.5-Flash", "expected_contains": ["Correction ability", "Medical-specific models"]},
   {"id": "rerank-gpt4o-metric", "q": "Metrik apa yang dipakai untuk mengukur GPT-4o?",              "category": "rerank",     "intent": "entity", "expected_node": "GPT-4o", "expected_contains": ["Sycophancy Rate"]},
