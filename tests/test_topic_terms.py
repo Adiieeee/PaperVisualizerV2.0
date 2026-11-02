@@ -111,3 +111,24 @@ def test_mentions_topic_matches_whole_words():
     r = _resolver({"sycophancy"})
     assert r.mentions_topic("Apa dampak Sycophancy?") is True
     assert r.mentions_topic("benchmark sikap menjilat") is False
+
+
+def _fuzzy_resolver(*nodes):
+    import networkx as nx
+    from src.query.resolver import QueryResolver
+    g = nx.Graph()
+    g.add_nodes_from(nodes)
+    r = QueryResolver.__new__(QueryResolver)
+    r.graph, r.model_to_paper, r.topic_terms = g, {}, frozenset({"sycophancy"})
+    r._embedding_resolve = lambda q, t: None
+    return r
+
+
+def test_fuzzy_layer_does_not_turn_the_topic_word_into_a_similar_node():
+    assert _fuzzy_resolver("SycophancyEval").resolve_entity("sycophancy") is None
+
+
+def test_fuzzy_layer_still_matches_a_real_name_and_exact_names_still_win():
+    r = _fuzzy_resolver("SycophancyEval")
+    assert r.resolve_entity("SycophancyEvals") == "SycophancyEval"
+    assert r.resolve_entity("SycophancyEval") == "SycophancyEval"

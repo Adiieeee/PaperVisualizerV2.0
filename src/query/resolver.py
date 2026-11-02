@@ -173,9 +173,10 @@ class QueryResolver:
             print(f"Resolved '{query}' -> '{node}' (acronym)")
             return node
 
-        # 3. Fuzzy whole-string
+        # 3. Fuzzy whole-string. Skipped when the query names nothing but the corpus topic: the router's
+        # "sycophancy" for a broad question otherwise lands on the benchmark "SycophancyEval" (ratio 0.83).
         best_match, highest = None, 0.0
-        for node in nodes:
+        for node in nodes if self.embedding_probe(q) is not None else ():
             if node in self._topic_only:
                 continue
             r = difflib.SequenceMatcher(None, ql, node.lower()).ratio()
