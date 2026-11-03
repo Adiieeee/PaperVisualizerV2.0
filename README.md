@@ -346,6 +346,9 @@ Current results on the 8-paper corpus:
 The remaining retrieval failures are documented limitations (see below). Gemini is not fully deterministic, so
 compare end-to-end changes with `--repeat` rather than one run.
 
+A second corpus, `cnn-klasik` (5 classic CNN papers: VGG, GoogLeNet, Highway Networks, ResNet, DenseNet; 261 nodes),
+has its own 78 cases in `eval/eval_cases_cnn-klasik.json`: retrieval 47/54 = 87%, guardrail 5/5 (end-to-end not run yet).
+
 ### Unit and security tests
 
 ```bash
