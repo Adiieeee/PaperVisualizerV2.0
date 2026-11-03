@@ -93,6 +93,13 @@ COMMUNITY_MIN_SIMILARITY = 0.44
 ENTITY_BUDGET_SINGLE = 150
 ENTITY_BUDGET_MULTI = 125
 
+# Supporting chunks on the entity path: after the graph traversal, the top-k chunks most similar to the user's
+# question, searched ONLY in the papers the resolved entities appear in (source_chunk_id of the node and of its
+# edges) and kept above CHUNK_MIN_SIMILARITY, are sent as a separate raw-text block after the graph block. They
+# carry what extraction left out of the graph (figures, formulas, technical terms). 0 = graph only (the behaviour
+# before 2026-11-03). A server constant like the budget; `evaluate.py --entity-chunks N` overrides it for experiments.
+ENTITY_CHUNK_TOP_K = 3
+
 # --- Community (graph-only; does not touch the chunk vector store) ---
 # Louvain runs on the co-occurrence graph: two entities are linked when they are mentioned in the same chunk.
 # Paper is excluded (it becomes a hub, community = one paper), and so are Author/Institution (the first chunk

@@ -126,6 +126,7 @@ Question
 Retrieval (local, no LLM)
   ├─ entity     → resolve node(s) → 2-hop traversal → rerank facts by similarity to the question
   │                (nodes named only by the corpus topic, e.g. "Sycophancy", are never picked)
+  │                + the 3 passages of those nodes' papers closest to the question (figures, formulas)
   │                + for "what is X?" questions: background on X from Wikipedia / arXiv (in parallel)
   ├─ thematic   → community summaries above a relevance threshold
   ├─ counting   → rank entities by number of papers, then connections
@@ -136,6 +137,11 @@ Retrieval (local, no LLM)
   ▼
 Answer (1 LLM call): context is wrapped as untrusted DATA; the model answers only from it
 ```
+
+**Supporting passages.** The graph holds relations, but extraction leaves out many details: a paper's error rate,
+a formula, the name of a gate. So for an entity question the app also searches the raw text, but only the papers
+the resolved entities appear in, with the user's question, and adds up to 3 passages above the relevance threshold
+as a separate text block after the graph facts. The graph still decides where to look; the passages fill in details.
 
 The corpus topic (here "sycophancy") is derived automatically from the paper titles. It appears in almost every
 question, so it is never used on its own to pick a graph node; a question about the topic in general ("how can
@@ -347,7 +353,9 @@ The remaining retrieval failures are documented limitations (see below). Gemini 
 compare end-to-end changes with `--repeat` rather than one run.
 
 A second corpus, `cnn-klasik` (5 classic CNN papers: VGG, GoogLeNet, Highway Networks, ResNet, DenseNet; 261 nodes),
-has its own 78 cases in `eval/eval_cases_cnn-klasik.json`: retrieval 47/54 = 87%, guardrail 5/5, end-to-end 69/78 = 88% (one run).
+has its own 78 cases in `eval/eval_cases_cnn-klasik.json`. With the supporting passages: retrieval 52/54 = 96%,
+guardrail 5/5, end-to-end 75/78 = 96% (one run); graph only: 47/54 and 69/78. The 8-paper results above were
+measured before the passages were added.
 
 ### Unit and security tests
 

@@ -333,6 +333,25 @@ class QueryResolver:
         emb = self.embed.embed_text(query)
         return relevant_hits(self.chroma.search_chunks(emb, n_results=top_k), CHUNK_MIN_SIMILARITY)
 
+    def entity_doc_ids(self, nodes) -> List[str]:
+        """PDFs the nodes appear in: the documents of the source_chunk_id on each node and on all its edges
+        (most of them sit on the edges, e.g. to the source Paper)."""
+        docs = set()
+        for n in nodes:
+            chunks = {self.graph.nodes[n].get("source_chunk_id", "")}
+            chunks.update(d.get("source_chunk_id", "") for _, _, d in self.graph.edges(n, data=True))
+            docs.update(c.rsplit("_chunk_", 1)[0] for c in chunks if "_chunk_" in c)
+        return sorted(docs)
+
+    def search_entity_chunks(self, question: str, nodes, top_k: int) -> List[dict]:
+        """Supporting chunks for resolved entities: the chunks of THEIR papers most similar to the user's question
+        (not to the entity name: the question carries the detail asked for), above CHUNK_MIN_SIMILARITY."""
+        docs = self.entity_doc_ids(nodes) if top_k > 0 else []
+        if not docs:
+            return []
+        emb = self.embed.embed_text(question)
+        return relevant_hits(self.chroma.search_chunks(emb, n_results=top_k, doc_ids=docs), CHUNK_MIN_SIMILARITY)
+
     def search_communities(self, query: str, top_k: int = 3) -> List[str]:
         """Vector search on community summaries for thematic queries (above COMMUNITY_MIN_SIMILARITY)."""
         emb = self.embed.embed_text(query)

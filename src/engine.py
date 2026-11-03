@@ -116,6 +116,7 @@ class GraphRAGEngine:
         context_parts = []
         kind = KIND_GRAPH
         external = []  # background entries (Wikipedia/arXiv), sent as their own block
+        supporting = []  # entity path: raw chunks of the resolved entities' papers, sent as their own text block
 
         if routing.intent == "counting":
             print(f"[2] Executing Graph Stats for '{routing.target_type}'")
@@ -176,6 +177,11 @@ class GraphRAGEngine:
                     trav_result = self.traversal.traverse(n, max_hops=2, max_rels=None)
                     trav_result = self.reranker.select(trav_result, user_query, budget)
                     context_parts.append(self.traversal.format_traversal_context(trav_result))
+                # Read at query time (like the budget) so `evaluate.py --entity-chunks` can override it.
+                if config.ENTITY_CHUNK_TOP_K > 0:
+                    supporting = self.resolver.search_entity_chunks(user_query, nodes, config.ENTITY_CHUNK_TOP_K)
+                if supporting:
+                    print(f"[3a] Supporting chunks: {[c.get('doc_id') for c in supporting]}")
                 external = self._finish_external(jobs, started)
                 if external:
                     print(f"[3b] External background: {[e['title'] for e in external]}")
@@ -211,6 +217,10 @@ class GraphRAGEngine:
         # prompt (neutralized + tagged as DATA) — do not interpolate context into prompts elsewhere.
         print("[5] Generating Final Answer...")
         blocks = [(kind, assembled_context)]
+        self.last_trace["supporting_chunks"] = len(supporting)
+        if supporting:
+            blocks.append((KIND_TEXT, "Supporting Text Chunks (from the papers of the entities above):\n\n"
+                           + "\n\n".join(format_chunk(i + 1, c, self.paper_titles) for i, c in enumerate(supporting))))
         if external:
             self.last_trace["external"] = [f"{e['source']}: {e['title']}" for e in external]
             blocks.append((KIND_EXTERNAL, "External Background (not from the papers):\n"

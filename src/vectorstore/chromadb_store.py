@@ -56,13 +56,15 @@ class ChromaStore:
         )
         print(f"Upserted {len(ids)} community summaries to ChromaDB.")
 
-    def search_chunks(self, query_embedding: List[float], n_results: int = 5):
+    def search_chunks(self, query_embedding: List[float], n_results: int = 5, doc_ids: List[str] = None):
         """
-        Search for most relevant chunks.
+        Search for most relevant chunks, optionally only in the given documents (PDF file names).
         """
+        kwargs = {"where": {"doc_id": {"$in": list(doc_ids)}}} if doc_ids else {}
         results = self.chunks_collection.query(
             query_embeddings=[query_embedding],
-            n_results=n_results
+            n_results=n_results,
+            **kwargs
         )
         return results
 

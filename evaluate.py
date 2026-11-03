@@ -73,6 +73,9 @@ def retrieval_context(case, resolver, traversal, analytics, reranker=None):
                 reranker.select(traversal.traverse(n, max_hops=2, max_rels=None), case["q"], budget))
             for n in nodes
         )
+        chunks = resolver.search_entity_chunks(case["q"], nodes, config.ENTITY_CHUNK_TOP_K)
+        if chunks:
+            text += "\n" + "\n".join(c["text"] for c in chunks)
         return text, nodes[0]
     # No node: a question naming only the corpus topic uses community summaries (as the engine does),
     # anything else the local chunk vector fallback.
@@ -290,6 +293,8 @@ def main():
     ap.add_argument("--only", help="comma-separated case ids to run")
     ap.add_argument("--repeat", type=int, default=1, help="e2e: run each case N times (per-case pass rate)")
     ap.add_argument("--budget", type=int, help="experiment: override the entity context budget (default 150)")
+    ap.add_argument("--entity-chunks", type=int, metavar="N",
+                    help=f"experiment: supporting chunks per entity question (default {config.ENTITY_CHUNK_TOP_K}, 0 = graph only)")
     args = ap.parse_args()
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
@@ -303,6 +308,11 @@ def main():
     if args.budget:
         set_budget(args.budget)
         print(f"[Experiment] entity budget {config.ENTITY_BUDGET_SINGLE} (multi {config.ENTITY_BUDGET_MULTI})")
+    if args.entity_chunks is not None:
+        if args.entity_chunks < 0:
+            ap.error("--entity-chunks must be >= 0")
+        config.ENTITY_CHUNK_TOP_K = args.entity_chunks
+        print(f"[Experiment] supporting chunks per entity question: {args.entity_chunks}")
     G = nx.read_graphml(GRAPH_PATH)
     print(f"Loaded {len(cases)} eval cases; graph = {G.number_of_nodes()} nodes.\n")
 

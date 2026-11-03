@@ -11,6 +11,14 @@ from src.engine import NO_CONTEXT_MESSAGE, GraphRAGEngine, format_chunk
 from src.llm.prompts import KIND_COMMUNITY, KIND_GRAPH, KIND_TEXT
 
 
+@pytest.fixture(autouse=True)
+def _graph_only_by_default(monkeypatch):
+    """The fake resolvers below have no search_entity_chunks: tests opt in to supporting chunks explicitly."""
+    from src import config
+    monkeypatch.setattr(config, "ENTITY_CHUNK_TOP_K", 0)
+    return config
+
+
 class _LLM:
     def __init__(self):
         self.calls = []
@@ -300,3 +308,63 @@ def test_slow_lookup_is_skipped_after_the_timeout(monkeypatch):
     e.query("Apa itu MMLU?")
     release.set()
     assert _only_block(e)[0] == KIND_GRAPH
+
+
+# --- Supporting chunks on the entity path ------------------------------------------------------------
+
+def _supporting_engine(chunks, seen=None):
+    def search_entity_chunks(question, nodes, top_k):
+        if seen is not None:
+            seen.update(question=question, nodes=list(nodes), top_k=top_k)
+        return chunks
+    rs = types.SimpleNamespace(resolve_entities=lambda q, context_query=None: ["GoogLeNet"],
+                               search_entity_chunks=search_entity_chunks)
+    tr = types.SimpleNamespace(traverse=lambda n, max_hops, max_rels: {"entity": n},
+                               format_traversal_context=lambda r: f"ENTITAS: {r['entity']}")
+    return _engine(QueryRouting(intent="entity", search_query="GoogLeNet"), resolver=rs, traversal=tr,
+                   paper_titles={"g.pdf": "Going deeper"})
+
+
+def test_supporting_chunks_follow_the_graph_block(_graph_only_by_default, monkeypatch):
+    monkeypatch.setattr(_graph_only_by_default, "ENTITY_CHUNK_TOP_K", 3)
+    seen = {}
+    e = _supporting_engine([{"text": "GoogLeNet 2014 1st 6.67%", "doc_id": "g.pdf", "score": 0.7}], seen)
+    e.query("Berapa top-5 error GoogLeNet?")
+    (_q, blocks), = e.llm.calls
+    assert [k for k, _t in blocks] == [KIND_GRAPH, KIND_TEXT]
+    assert "ENTITAS: GoogLeNet" in blocks[0][1] and "6.67" not in blocks[0][1]
+    assert "[1] (Sumber: Going deeper) GoogLeNet 2014 1st 6.67%" in blocks[1][1]
+    # searched with the user's question, not the router's entity name, for the resolved nodes
+    assert seen == {"question": "Berapa top-5 error GoogLeNet?", "nodes": ["GoogLeNet"], "top_k": 3}
+    assert e.last_trace["supporting_chunks"] == 1
+
+
+def test_no_relevant_supporting_chunk_keeps_the_graph_block_alone(_graph_only_by_default, monkeypatch):
+    monkeypatch.setattr(_graph_only_by_default, "ENTITY_CHUNK_TOP_K", 3)
+    e = _supporting_engine([])
+    e.query("GoogLeNet?")
+    assert _only_block(e)[0] == KIND_GRAPH
+
+
+def test_entity_chunks_are_searched_only_in_the_papers_of_the_nodes():
+    import networkx as nx
+    from src.query.resolver import QueryResolver
+    g = nx.Graph()
+    g.add_node("GoogLeNet", type="Method", source_chunk_id="vgg.pdf_chunk_6")
+    g.add_node("Going deeper", type="Paper", source_chunk_id="g.pdf_chunk_0")
+    g.add_node("Other", type="Method", source_chunk_id="other.pdf_chunk_1")
+    g.add_edge("GoogLeNet", "Going deeper", relation="proposes_method", source_chunk_id="g.pdf_chunk_2")
+    queries = []
+
+    class _Chroma:
+        def search_chunks(self, emb, n_results=5, doc_ids=None):
+            queries.append((n_results, doc_ids))
+            return {"documents": [["t"]], "metadatas": [[{"doc_id": "g.pdf"}]], "distances": [[0.2]]}
+
+    r = object.__new__(QueryResolver)  # skip __init__ (no model / Chroma)
+    r.graph, r.chroma = g, _Chroma()
+    r.embed = types.SimpleNamespace(embed_text=lambda q: [0.0])
+    assert r.entity_doc_ids(["GoogLeNet"]) == ["g.pdf", "vgg.pdf"]
+    hits = r.search_entity_chunks("top-5 error?", ["GoogLeNet"], 3)
+    assert queries == [(3, ["g.pdf", "vgg.pdf"])] and hits and hits[0]["doc_id"] == "g.pdf"
+    assert r.search_entity_chunks("x", ["GoogLeNet"], 0) == [] and len(queries) == 1   # 0 = off, no search
