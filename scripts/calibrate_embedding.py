@@ -112,7 +112,7 @@ def best_embedding_match(resolver, query):
 def calibrate_resolver(client, store, graph):
     resolver = R.QueryResolver(client, store, graph)
     traversal, analytics = GraphTraversal(graph), GraphAnalytics(graph)
-    cases = json.load(open(evaluate.CASES_PATH, encoding="utf-8"))
+    cases = json.load(open(evaluate.cases_path(), encoding="utf-8"))
     graded = [c for c in cases if not c.get("expected_refuse") and not c.get("e2e_only")]
     negatives = [c for c in cases if c.get("expected_refuse") or c.get("e2e_only")]
 

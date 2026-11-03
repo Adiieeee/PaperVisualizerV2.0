@@ -15,6 +15,7 @@ Example flow for switching the paper theme:
     python corpus.py clear                 # clean up
     # ... put the new PDFs in data/raw/ ...
     python main.py build
+    python corpus.py backup <new-name>     # names the new corpus (evaluate.py reads eval/eval_cases_<new-name>.json)
 """
 import argparse
 import json
@@ -27,7 +28,13 @@ from pathlib import Path
 RAW = Path("data/raw")
 PROCESSED = Path("data/processed")
 BACKUPS = Path("backups")
-EVAL_CASES = Path("eval/eval_cases.json")
+EVAL_DIR = Path("eval")
+# Name of the corpus in data/processed/, written by backup/restore, deleted by clear (kept by reset-index:
+# the PDFs stay the same). It decides which eval case file evaluate.py reads.
+ACTIVE_CORPUS_FILE = "corpus.json"
+# The first corpus keeps the historic file name (its baseline is documented in CLAUDE.md/README); every
+# other corpus gets eval/eval_cases_<name>.json. Each file lives in git, so switching corpora never edits one.
+DEFAULT_EVAL_CORPUS = "sycophancy"
 
 # Build output files that decide whether a corpus can be used without a rebuild.
 # manifest.json is backed up too: without it, the engine cannot verify a restored corpus.
@@ -39,6 +46,24 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 def _valid_name(name: str) -> bool:
     return bool(_NAME_RE.match(name)) and ".." not in name
+
+
+def eval_cases_path(name: str) -> Path:
+    return EVAL_DIR / ("eval_cases.json" if name == DEFAULT_EVAL_CORPUS else f"eval_cases_{name}.json")
+
+
+def active_corpus():
+    """Name of the active corpus, or None when unknown (built after `clear`, or restored before this existed)."""
+    try:
+        name = json.loads((PROCESSED / ACTIVE_CORPUS_FILE).read_text(encoding="utf-8")).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return name if isinstance(name, str) and _valid_name(name) else None
+
+
+def _set_active_corpus(name: str):
+    PROCESSED.mkdir(parents=True, exist_ok=True)
+    (PROCESSED / ACTIVE_CORPUS_FILE).write_text(json.dumps({"name": name}) + "\n", encoding="utf-8")
 # extraction_cache.json: per-chunk LLM results; with this archive a restored corpus can be built without
 # re-extracting. fact_embeddings.npz: fact embedding cache for graph rerank; without it a restored corpus
 # is still correct, only the first query per node is slow. external_cache.json: Wikipedia/arXiv background
@@ -75,13 +100,16 @@ def cmd_list(_args):
     if not BACKUPS.exists() or not any(BACKUPS.iterdir()):
         print("Belum ada backup. Buat dengan: python corpus.py backup <nama-tema>")
         return
-    print(f"{'NAMA':28} {'PDF':>4} {'NODE':>6} {'EDGE':>6}  UKURAN")
-    print("-" * 62)
+    active = active_corpus()
+    print(f"  {'NAMA':28} {'PDF':>4} {'NODE':>6} {'EDGE':>6}  UKURAN")
+    print("-" * 64)
     for d in sorted(p for p in BACKUPS.iterdir() if p.is_dir()):
         pdfs = len(list((d / "raw").glob("*.pdf"))) if (d / "raw").exists() else 0
         stats = _graph_stats(d / "processed" / "graph.graphml")
         n, e = stats if stats else ("-", "-")
-        print(f"{d.name:28} {pdfs:>4} {n:>6} {e:>6}  {_dir_size(d)}")
+        mark = "*" if d.name == active else " "
+        print(f"{mark} {d.name:28} {pdfs:>4} {n:>6} {e:>6}  {_dir_size(d)}")
+    print(f"\n* = korpus aktif" if active else "\nKorpus aktif belum bernama (simpan dengan: python corpus.py backup <nama>)")
 
 
 def cmd_backup(args):
@@ -117,8 +145,15 @@ def cmd_backup(args):
     if (PROCESSED / "chroma_db").exists():
         shutil.copytree(PROCESSED / "chroma_db", dest / "processed" / "chroma_db")
 
-    if EVAL_CASES.exists():
-        shutil.copy2(EVAL_CASES, dest / "eval_cases.json")
+    # Only this corpus's own eval cases: copying "whatever eval file is there" stored another corpus's cases.
+    previous = active_corpus()
+    eval_src = eval_cases_path(name)
+    if eval_src.exists():
+        shutil.copy2(eval_src, dest / "eval_cases.json")
+    if previous and previous != name and eval_cases_path(previous).exists():
+        print(f"[!] Korpus aktif tercatat sebagai '{previous}'; eval case-nya ({eval_cases_path(previous)}) tidak "
+              f"ikut ke backup '{name}'. Salin manual ke {eval_src} bila memang korpus yang sama.")
+    _set_active_corpus(name)
 
     # A short note so the backup's contents are clear when opened again months later.
     stats = _graph_stats(dest / "processed" / "graph.graphml")
@@ -153,6 +188,7 @@ def cmd_backup(args):
     (dest / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(f"[OK] Korpus di-backup ke {dest}  ({_dir_size(dest)}, {len(pdfs)} PDF)")
+    print(f"     Eval case: {eval_src}" + ("" if eval_src.exists() else " (belum ada, tidak ikut di-backup)"))
 
 
 def _wipe_current(verbose=True):
@@ -161,7 +197,8 @@ def _wipe_current(verbose=True):
         f.unlink(); removed.append(str(f))
     for pattern in ("graph.graphml", "paper_metadata.json", "graph_visualization.html",
                     "similarity_debug*.csv", "checkpoint_*.json", "extraction_cache.json",
-                    "extraction_models.json", "fact_embeddings.npz", "external_cache.json", "acronyms.json"):
+                    "extraction_models.json", "fact_embeddings.npz", "external_cache.json", "acronyms.json",
+                    ACTIVE_CORPUS_FILE):
         for f in PROCESSED.glob(pattern):
             f.unlink(); removed.append(str(f))
     chroma = PROCESSED / "chroma_db"
@@ -262,15 +299,29 @@ def cmd_restore(args):
             shutil.copytree(f, PROCESSED / f.name)
         else:
             shutil.copy2(f, PROCESSED / f.name)
-    if (src / "eval_cases.json").exists():
-        EVAL_CASES.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src / "eval_cases.json", EVAL_CASES)
+    _set_active_corpus(args.name)
 
     stats = _graph_stats(PROCESSED / "graph.graphml")
     print(f"[OK] Korpus '{args.name}' dipulihkan" + (f" ({stats[0]} node, {stats[1]} edge)" if stats else ""))
+    _restore_eval_cases(src, args.name)
     _verify_after_restore()
     print("     Siap dipakai TANPA build ulang: python server.py")
     print("     (restart server.py kalau sedang berjalan — graph di-cache saat startup)")
+
+
+def _restore_eval_cases(src: Path, name: str):
+    """The file in eval/ is the source of truth (it is in git): the backup copy only fills it in when missing."""
+    target, saved = eval_cases_path(name), src / "eval_cases.json"
+    if saved.exists() and not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(saved, target)
+        print(f"     Eval case dipulihkan dari backup ke {target}")
+    elif saved.exists() and saved.read_bytes() != target.read_bytes():
+        print(f"     [!] Eval case di backup berbeda dengan {target}; yang dipakai {target} (tidak ditimpa).")
+    elif target.exists():
+        print(f"     Eval case: {target}")
+    else:
+        print(f"     Belum ada eval case untuk korpus ini ({target}); evaluate.py belum bisa dijalankan.")
 
 
 def _verify_after_restore():

@@ -16,7 +16,7 @@ import json
 
 import networkx as nx
 
-from evaluate import CASES_PATH, GRAPH_PATH
+from evaluate import GRAPH_PATH, cases_path
 from src.config import CHUNK_MIN_SIMILARITY, COMMUNITY_MIN_SIMILARITY
 from src.llm.embedding import EmbeddingClient
 from src.query.resolver import QueryResolver, l2_to_cosine
@@ -24,7 +24,7 @@ from src.vectorstore.chromadb_store import ChromaStore
 
 
 def main():
-    with open(CASES_PATH, encoding="utf-8") as f:
+    with open(cases_path(), encoding="utf-8") as f:
         cases = json.load(f)
     embed, chroma = EmbeddingClient(), ChromaStore()
     resolver = QueryResolver(embed, chroma, nx.read_graphml(GRAPH_PATH))

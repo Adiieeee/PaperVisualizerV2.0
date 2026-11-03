@@ -307,7 +307,13 @@ python corpus.py acronyms             # write acronyms.json from the chunks of t
 python corpus.py external-forget X    # drop the cached Wikipedia/arXiv background of entity X (or --all)
 ```
 
-Typical flow for a new topic: `backup` the current corpus, `clear`, put new PDFs in `data/raw/`, `python main.py build`.
+Typical flow for a new topic: `backup` the current corpus, `clear`, put new PDFs in `data/raw/`, `python main.py build`,
+then `backup <new-name>` to give the new corpus its name.
+
+Each corpus has its own evaluation questions: `eval/eval_cases.json` for `sycophancy`, `eval/eval_cases_<name>.json`
+for any other corpus. `backup` and `restore` record the active corpus's name (`data/processed/corpus.json`), and
+`evaluate.py` reads the file of that corpus, so switching corpora never edits a file in `eval/`. A backup also keeps a
+copy of its corpus's file; `restore` only uses it when the file is missing from `eval/`.
 
 Note: `build` adds chunks to ChromaDB but never deletes old ones. Use `clear` (after a `backup`) before building a
 different corpus, or chunks from the previous papers will still be searchable.
@@ -318,7 +324,7 @@ different corpus, or chunks from the previous papers will still be searchable.
 
 ### Retrieval and end-to-end evaluation
 
-`eval/eval_cases.json` holds 73 hand-written questions (entity facts, relations, counting, themes, unanswerable and
+`eval/eval_cases.json` (the `sycophancy` corpus) holds 73 hand-written questions (entity facts, relations, counting, themes, unanswerable and
 adversarial questions, prompt-injection attempts, and 11 held-out broad questions written before the code they test)
 with the keywords a correct answer must contain.
 
@@ -382,7 +388,7 @@ python -m scripts.test_llm_client                                        # live 
 │   └── security/           Prompt sanitization, request guards, artifact integrity
 ├── scripts/                Calibration and diagnostic tools
 ├── tests/                  Unit and security tests (offline)
-├── eval/eval_cases.json    Evaluation questions and expected keywords
+├── eval/                   Evaluation questions and expected keywords, one file per corpus
 ├── docs/                   UI design reference (and local-only security notes)
 ├── data/raw/               Your PDFs (not committed)
 └── data/processed/         Build outputs (not committed)

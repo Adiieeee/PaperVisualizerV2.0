@@ -30,7 +30,20 @@ from src.graph.analytics import GraphAnalytics
 from src.security.integrity import ArtifactIntegrityError, check_artifacts
 
 GRAPH_PATH = "data/processed/graph.graphml"
-CASES_PATH = "eval/eval_cases.json"
+
+
+def cases_path() -> str:
+    """Eval case file of the ACTIVE corpus (named by corpus.py backup/restore). Each corpus has its own file,
+    so a corpus is never graded with another corpus's questions."""
+    import corpus
+    name = corpus.active_corpus()
+    if name is None:
+        raise SystemExit("[!] Korpus aktif belum bernama, jadi eval case-nya tidak diketahui. "
+                         "Beri nama dengan: python corpus.py backup <nama>")
+    path = corpus.eval_cases_path(name)
+    if not path.exists():
+        raise SystemExit(f"[!] Belum ada eval case untuk korpus '{name}': buat {path} dulu.")
+    return str(path)
 
 # Phrases that count as a correct "I don't know" (for negative / unanswerable cases).
 REFUSAL = [
@@ -283,8 +296,10 @@ def main():
     if args.repeat > 1 and not args.e2e:
         ap.error("--repeat only applies to --e2e (retrieval is deterministic)")
 
-    with open(CASES_PATH, encoding="utf-8") as f:
+    path = cases_path()
+    with open(path, encoding="utf-8") as f:
         cases = select_cases(json.load(f), args.only)
+    print(f"Eval cases: {path}")
     if args.budget:
         set_budget(args.budget)
         print(f"[Experiment] entity budget {config.ENTITY_BUDGET_SINGLE} (multi {config.ENTITY_BUDGET_MULTI})")
