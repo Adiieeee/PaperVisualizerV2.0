@@ -5,7 +5,8 @@ questions about in natural language**. Answers are grounded in the papers: the s
 and passages from the text before an LLM writes the answer, and it says so when the papers do not contain the answer.
 
 It runs locally on your machine and is built for a **$0 budget**: free LLM tiers (Google Gemini, optional Groq
-fallback) and a local embedding model. No paid or cloud services are required.
+fallback) and a local embedding model. No paid or cloud services are required, but you can plug in any model
+LiteLLM supports (a paid API, another free tier, a local server) as up to three slots tried in order.
 
 ## Why "V2"?
 
@@ -114,8 +115,9 @@ graph.graphml          community summaries ──► ChromaDB ◄── chunk em
 ```
 
 Extraction is the expensive step. Its results are archived in `data/processed/extraction_cache.json`, so later
-rebuilds reuse them unless the chunk text or the extraction prompt/schema changes. A build interrupted by the daily
-quota resumes from its checkpoints when you run it again.
+rebuilds reuse them unless the chunk text or the extraction prompt/schema changes (changing the model does not
+re-extract by itself; use `--reextract`). A build interrupted by the daily quota resumes from its checkpoints when
+you run it again.
 
 ### Query pipeline (chat box or `python main.py query`)
 
@@ -164,7 +166,7 @@ router) and return a fixed message.
 | Layer | Technology |
 |---|---|
 | PDF parsing | PyMuPDF |
-| LLM access | LiteLLM → Gemini (`gemini/gemini-flash-lite-latest` by default), optional Groq fallback |
+| LLM access | LiteLLM, up to 3 model slots; default Gemini (`gemini/gemini-flash-lite-latest`) + optional Groq |
 | Structured output | Pydantic schemas |
 | Embeddings | `BAAI/bge-m3` via sentence-transformers (local, multilingual, 1024 dims, CPU or GPU) |
 | Graph | NetworkX (GraphML on disk), Louvain community detection |
@@ -176,7 +178,8 @@ router) and return a fixed message.
 ## Requirements
 
 - **Python 3.14** (tested with 3.14.6 on Windows 11; other recent versions and OSes should work but are untested).
-- A **Google AI Studio API key** (free, no credit card): <https://aistudio.google.com/apikey>.
+- A **Google AI Studio API key** (free, no credit card): <https://aistudio.google.com/apikey>, or a key for any
+  other model LiteLLM supports.
 - Optional: a **Groq API key** (free) for the fallback: <https://console.groq.com/keys>.
 - About **2.5 GB of disk** for the embedding model (`BAAI/bge-m3`), downloaded on first run.
 - Optional: an NVIDIA GPU with ~3 GB VRAM makes embedding about 5× faster. CPU works fine.
@@ -217,18 +220,34 @@ Copy the template and fill in your key:
 cp .env.example .env      # Windows: copy .env.example .env
 ```
 
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `GEMINI_API_KEY` | yes | — | Google AI Studio key |
-| `GEMINI_MODEL` | no | `gemini/gemini-flash-lite-latest` | Any LiteLLM `provider/model` name |
-| `GROQ_API_KEY` | no | empty | Enables the Groq fallback together with `GROQ_MODEL` |
-| `GROQ_MODEL` | no | empty | e.g. `groq/openai/gpt-oss-120b`; leave either Groq variable empty to disable the fallback |
-| `EMBEDDING_DEVICE` | no | `auto` | `auto` (GPU if available), `cpu` or `cuda` |
-| `EXTERNAL_CONTEXT` | no | `on` | `off` disables the Wikipedia/arXiv background for definition questions |
+**LLM slots.** Up to three models, tried in order `MAIN` → `SECONDARY` → `TERTIARY`. Each slot `<SLOT>` is set
+with these variables (only `MODEL` and a key or base URL are needed):
 
-**About the fallback.** Groq is used only when Gemini reports that its **daily** quota is exhausted, and only for
-extraction, summaries, routing and answers. Deduplication never falls back, so merge decisions always come from one
-model. Per-minute rate limits and server errors are retried on Gemini.
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_<SLOT>_MODEL` | MAIN: `gemini/gemini-flash-lite-latest` | Any LiteLLM `provider/model` name ([providers](https://docs.litellm.ai/docs/providers)) |
+| `LLM_<SLOT>_API_KEY` | — | The provider's key |
+| `LLM_<SLOT>_API_BASE` | — | Endpoint of an OpenAI-compatible or local server (e.g. Ollama: `http://localhost:11434/v1`, model `openai/<name>`); no key needed then |
+| `LLM_<SLOT>_MIN_INTERVAL` | `6` | Seconds between two call starts on this slot (free-tier pace); `0` for a paid model |
+| `LLM_<SLOT>_MAX_TOKENS` | `2048` | Maximum answer length; raise it for reasoning models, which spend tokens thinking |
+
+The default `.env.example` is the $0 setup: Gemini free tier as `MAIN`, Groq free tier as an optional `SECONDARY`.
+Other setups are just a different order, for example your own model → a second model → Groq, or Gemini → Groq →
+another free tier. An older `.env` with `GEMINI_API_KEY`/`GEMINI_MODEL`/`GROQ_API_KEY`/`GROQ_MODEL` still works: with
+no `LLM_*_MODEL` set, those become `MAIN` and `SECONDARY`.
+
+**When the next slot is used.** Only when a slot is exhausted or unusable: daily quota gone, no credit left, key
+rejected, model not found. Per-minute rate limits and server errors are retried on the same slot. In the chat and
+CLI queries the switch is automatic, and the exhausted slot is tried again an hour later. During a build you are
+asked first (see [Build the graph](#2-build-the-graph)), because two models extract and merge entities differently.
+
+**Trying a model before a build.** `python -m scripts.test_llm_client` sends two small requests to every configured
+slot, including one with the extraction schema, so you can see whether a model handles structured output.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EMBEDDING_DEVICE` | `auto` | `auto` (GPU if available), `cpu` or `cuda` |
+| `EXTERNAL_CONTEXT` | `on` | `off` disables the Wikipedia/arXiv background for definition questions |
 
 Other tunables (chunk size, relevance thresholds, context budgets, request limits) live in `src/config.py` with
 comments explaining how each value was chosen.
@@ -248,11 +267,18 @@ python main.py build
 ```
 
 This uses LLM quota: one call per PDF, one per chunk (occasionally two), a few for deduplication, and one per
-community. Every call is followed by a 6-second pause to stay under the free-tier rate limit (about 10 requests per
-minute), so a corpus of a few papers takes tens of minutes. If the daily quota runs out, the build stops cleanly;
-run the same command again after the quota resets and it continues where it stopped.
+community. Calls to a slot start at least 6 seconds apart by default to stay under the free-tier rate limit (about 10
+requests per minute), so a corpus of a few papers takes tens of minutes. If the daily quota runs out, the build stops
+cleanly; run the same command again after the quota resets and it continues where it stopped.
 
 `python main.py build --reextract` ignores the extraction archive and extracts every chunk again.
+
+**When a model runs out mid-build.** If the slot in use is exhausted while extracting paper metadata, extracting
+chunks or merging duplicates, the build stops and asks whether to continue with the next slot. Continuing mixes two
+models in one graph (entity names and merge decisions can differ); stopping keeps all progress for a later run. The
+choice holds for the rest of the build. Community summaries are rebuilt by every build, so there the next slot is
+used without asking. At the end the build prints which model produced each stage. `--on-exhausted stop` or
+`--on-exhausted continue` answers in advance; without a terminal (e.g. output piped to a file) the build stops.
 
 ### 3. Start the web app
 
@@ -375,7 +401,7 @@ XSS escaping in the frontend, artifact integrity, extraction salvage, quota hand
 python -m scripts.calibrate_embedding --model <hf id> --revision <sha>   # thresholds tied to the embedding model
 python -m scripts.calibrate_retrieval                                    # relevance thresholds of the vector paths
 python -m scripts.community_stats                                        # community size distribution
-python -m scripts.test_llm_client                                        # live smoke test of Gemini/Groq (~6 requests)
+python -m scripts.test_llm_client                                        # live smoke test of every LLM slot (~2 requests each)
 ```
 
 ---
@@ -433,8 +459,9 @@ This is a **personal tool meant to run on your own machine**, not a public servi
   DATA, with delimiter tags neutralized, in a single prompt-assembly function. This lowers the risk of prompt
   injection but cannot rule it out, so do not index PDFs from sources you do not trust.
 - The page escapes all graph-derived text and LLM output and is served with a hash-based Content Security Policy.
-- **Your data leaves your machine**: PDF text, summaries and questions are sent to Google Gemini (and to Groq if the
-  fallback is enabled and triggered). Check the providers' free-tier data terms before indexing sensitive or
+- **Your data leaves your machine**: PDF text, summaries and questions are sent to the provider of every LLM slot
+  that gets used (by default Google Gemini, and Groq if configured and triggered). The prompt-injection defenses
+  were tuned on Gemini; run `python evaluate.py --e2e` to check them on another model. Check the providers' free-tier data terms before indexing sensitive or
   copyrighted documents. Embeddings are computed locally.
 - For definition questions, the **name of the entity** (not your question) is sent to Wikipedia or arXiv. Their
   text is treated as untrusted like PDF text. `EXTERNAL_CONTEXT=off` turns this off.
@@ -464,7 +491,7 @@ This is a **personal tool meant to run on your own machine**, not a public servi
 |---|---|
 | `UnicodeEncodeError` / garbled output on Windows | Run with `PYTHONUTF8=1` |
 | "Daily quota exhausted" during build | Wait for the quota to reset and run `python main.py build` again; it resumes |
-| Chat says the quota is exhausted | Same daily quota as the build; try again after the reset, or configure the Groq fallback |
+| Chat says the quota is exhausted | Every configured slot is exhausted; try again after the reset, or add another slot |
 | Server refuses to start: manifest mismatch | The graph, vector store or embedding model changed. Rebuild, or `python corpus.py manifest` if the change was intentional |
 | Build refuses to start: vector dimension mismatch | ChromaDB holds vectors from another embedding model. Run `python corpus.py reset-index` and rebuild |
 | Answers mention papers you removed | Old chunks are still in ChromaDB: `python corpus.py clear` (after `backup`) and rebuild |

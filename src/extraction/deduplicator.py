@@ -269,8 +269,9 @@ class HybridDeduplicator:
             try:
                 decision = self.llm.resolve_dedup(cand_name, ent_type, candidates_names)
             except LLMQuotaError:
-                # The "dedup" alias has no fallback: save progress (including this item's entities that
-                # are already resolved), then stop cleanly; a resume continues from here.
+                # No usable LLM slot left, or the user chose not to switch models mid-dedup: save progress
+                # (including this item's entities that are already resolved), then stop cleanly; a resume
+                # continues from here.
                 self._save_checkpoint()
                 raise
             self.decision_models[cand_name] = self.llm.last_model
