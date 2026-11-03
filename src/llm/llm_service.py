@@ -1,7 +1,5 @@
 from tenacity import retry, wait_exponential, stop_after_attempt, retry_if_exception
 import json
-import threading
-import time
 
 # DailyQuotaExceededError is now defined in llm_client (one class for every path);
 # it is still imported here because server.py and the tests take it from this module.
@@ -27,9 +25,8 @@ def print_retry(retry_state):
         print(f"Error: {exc}")
 
 from src.config import (
-    GEMINI_API_KEY, Entity, ExtractedKnowledge, LLMExtractedKnowledge, LLM_RELATION_TYPES,
-    Relationship, DedupDecision, QueryRouting, PaperMeta, FamilyDecision, ANSWER_MAX_OUTPUT_TOKENS,
-    LLM_MIN_INTERVAL,
+    LLM_SLOTS, Entity, ExtractedKnowledge, LLMExtractedKnowledge, LLM_RELATION_TYPES,
+    Relationship, DedupDecision, QueryRouting, PaperMeta, FamilyDecision,
 )
 from src.llm.prompts import build_answer_prompt, ContextBlock
 from src.security.sanitize import neutralize_tags
@@ -37,22 +34,6 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple, get_args
 
 _LLM_RELATIONS = ", ".join(get_args(LLM_RELATION_TYPES))
-
-# Rate limit (~10 requests/minute): the pause is taken BEFORE a call, only as long as needed since the
-# previous call's start, so nobody waits after the last call (e.g. after a chat's answer) and work done
-# between two calls (retrieval) overlaps the pause. One slot per call across threads (concurrent chats).
-_slot_lock = threading.Lock()
-_next_slot = 0.0
-
-
-def _wait_for_slot():
-    global _next_slot
-    with _slot_lock:
-        now = time.monotonic()
-        start = max(now, _next_slot)
-        _next_slot = start + LLM_MIN_INTERVAL
-    if start > now:
-        time.sleep(start - now)
 
 
 @dataclass
@@ -154,21 +135,21 @@ def build_extraction_prompt(text_chunk: str, paper_title: str = None) -> str:
 
 class LLMService:
     """Facade for every LLM call in the pipeline, all through LiteLLM (call_llm, src/llm/llm_client.py).
-    Alias "general": Gemini, switching to Groq only when Gemini's daily quota runs out. Alias "dedup"
-    (resolve_dedup, resolve_family_merge): Gemini only — merge decisions must come from a single model.
-    The models are set via the GEMINI_MODEL / GROQ_MODEL env vars. `last_model` = the model that actually
-    answered the last call (to audit the result of a fallback)."""
+    Every call goes to the active LLM slot (MAIN -> SECONDARY -> TERTIARY, see LLM_SLOTS in src/config.py);
+    when a slot is exhausted the chain moves on automatically at query time, and only after the build's
+    callback agrees during a build (extraction and merge decisions should come from one model).
+    `last_model` / `last_slot` = the model and slot that actually answered the last call (to audit a switch)."""
 
     def __init__(self):
         self.last_model = None
-        if not GEMINI_API_KEY:
-            print("WARNING: GEMINI_API_KEY not found in environment variables.")
+        self.last_slot = None
+        if not LLM_SLOTS:
+            print("WARNING: tidak ada slot LLM yang dikonfigurasi (LLM_MAIN_MODEL/LLM_MAIN_API_KEY atau GEMINI_API_KEY).")
 
-    def _generate(self, prompt: str, alias: str, schema=None, **kwargs):
-        """One call through call_llm, started no sooner than its rate-limit slot. ValueError = the output failed the schema."""
-        _wait_for_slot()
-        result, self.last_model = call_llm(
-            [{"role": "user", "content": prompt}], alias=alias, schema=schema, **kwargs
+    def _generate(self, prompt: str, schema=None, **kwargs):
+        """One call through call_llm (which waits for the slot's rate-limit turn). ValueError = the output failed the schema."""
+        result, self.last_model, self.last_slot = call_llm(
+            [{"role": "user", "content": prompt}], schema=schema, **kwargs
         )
         return result
 
@@ -192,7 +173,7 @@ class LLMService:
         prompt = build_extraction_prompt(text_chunk, paper_title)
         raws = []
         for attempt in (1, 2):
-            raw = self._generate(prompt, "general", LLMExtractedKnowledge, temperature=0.1, validate=False)
+            raw = self._generate(prompt, LLMExtractedKnowledge, temperature=0.1, validate=False)
             knowledge = _parse_strict(raw)
             if knowledge is not None:
                 return ExtractionResult(knowledge, "ok" if attempt == 1 else "retried", attempt)
@@ -234,7 +215,7 @@ class LLMService:
         {first_page_text}
         """
         try:
-            return self._generate(prompt, "general", PaperMeta, temperature=0.0)
+            return self._generate(prompt, PaperMeta, temperature=0.0)
         except ValueError:
             return PaperMeta(title="", models=[])
 
@@ -268,7 +249,7 @@ class LLMService:
         - canonical: pilih nama yang paling umum dipakai komunitas sebagai induk keluarga.
         """
         try:
-            return self._generate(prompt, "dedup", FamilyDecision, temperature=0.0)
+            return self._generate(prompt, FamilyDecision, temperature=0.0)
         except ValueError:
             return FamilyDecision(same_family=False, canonical=name_a, reason="parse error")
 
@@ -306,7 +287,7 @@ class LLMService:
         """
         
         try:
-            return self._generate(prompt, "dedup", DedupDecision, temperature=0.0)
+            return self._generate(prompt, DedupDecision, temperature=0.0)
         except ValueError:
             return DedupDecision(is_duplicate=False, reason="parse error", merged_name=candidate_name)
 
@@ -332,7 +313,7 @@ class LLMService:
         {neutralize_tags(community_text)}
         </daftar_entitas>
         """
-        return self._generate(prompt, "general", temperature=0.3)
+        return self._generate(prompt, temperature=0.3)
 
 
     @retry(
@@ -384,7 +365,7 @@ class LLMService:
         </pertanyaan_user>
         """
         try:
-            return self._generate(prompt, "general", QueryRouting, temperature=0.0)
+            return self._generate(prompt, QueryRouting, temperature=0.0)
         except ValueError:
             return QueryRouting(intent="entity", search_query=query)
 
@@ -402,7 +383,7 @@ class LLMService:
         prompt: everything untrusted is neutralized and tagged as DATA by build_answer_prompt().
         """
         prompt = build_answer_prompt(query, blocks)
-        text = self._generate(prompt, "general", temperature=0.0, max_tokens=ANSWER_MAX_OUTPUT_TOKENS)
+        text = self._generate(prompt, temperature=0.0, cap_output=True)
         if not text or not text.strip():  # blocked by a safety filter / empty candidate
             raise EmptyResponseError("The LLM returned no text for the answer.")
         return text

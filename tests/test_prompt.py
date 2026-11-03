@@ -104,18 +104,18 @@ def test_system_prompt_states_security_and_keeps_answer_rules():
 # --- LLMService (call_llm is mocked: no network/quota) --- ----------------------------------------
 
 class _FakeLLM:
-    """Imitates llm_client.call_llm: (result, model). With a schema -> a Pydantic instance or
+    """Imitates llm_client.call_llm: (result, model, slot). With a schema -> a Pydantic instance or
     ValueError; without a schema or validate=False -> a string ("" if there is no text)."""
 
-    def __init__(self, text, model="gemini-3.5-flash-lite"):
-        self.text, self.model, self.calls = text, model, []
+    def __init__(self, text, model="gemini-3.5-flash-lite", slot="main"):
+        self.text, self.model, self.slot, self.calls = text, model, slot, []
 
-    def __call__(self, messages, alias="general", schema=None, **kwargs):
-        self.calls.append({"prompt": messages[0]["content"], "alias": alias, "schema": schema, **kwargs})
+    def __call__(self, messages, schema=None, **kwargs):
+        self.calls.append({"prompt": messages[0]["content"], "schema": schema, **kwargs})
         if schema is None or kwargs.get("validate") is False:
-            return (self.text or ""), self.model
+            return (self.text or ""), self.model, self.slot
         try:
-            return schema.model_validate_json(self.text or ""), self.model
+            return schema.model_validate_json(self.text or ""), self.model, self.slot
         except Exception as e:
             raise ValueError(str(e))
 
@@ -124,24 +124,18 @@ def _client(text, monkeypatch):
     fake = _FakeLLM(text)
     monkeypatch.setattr(svc, "call_llm", fake)
     c = object.__new__(svc.LLMService)  # skip __init__ (needs no key/network)
-    c.last_model, c.fake = None, fake
+    c.last_model, c.last_slot, c.fake = None, None, fake
     return c
-
-
-@pytest.fixture(autouse=True)
-def _no_sleep(monkeypatch):
-    monkeypatch.setattr(svc.time, "sleep", lambda s: None)
 
 
 def test_generate_final_answer_uses_tagged_prompt_and_caps_output(monkeypatch):
     c = _client("Jawaban.", monkeypatch)
     assert c.generate_final_answer(HOSTILE_QUERY, [(KIND_GRAPH, HOSTILE_CONTEXT)]) == "Jawaban."
     call = c.fake.calls[0]
-    assert call["max_tokens"] == 2048
+    assert call["cap_output"] is True  # max_tokens = the slot's LLM_<SLOT>_MAX_TOKENS (default 2048)
     assert call["temperature"] == 0.0
-    assert call["alias"] == "general"
     assert _user_part(call["prompt"]).count("</pertanyaan_user>") == 1
-    assert c.last_model == "gemini-3.5-flash-lite"
+    assert c.last_model == "gemini-3.5-flash-lite" and c.last_slot == "main"
 
 
 @pytest.mark.parametrize("empty", [None, "", "   " + chr(10)])
@@ -157,25 +151,22 @@ def test_extract_entities_unreadable_output_is_retried_once_then_failed(monkeypa
     r = c.extract_entities("teks", paper_title="T")
     assert r.status == "failed" and r.knowledge.entities == [] and r.knowledge.relationships == []
     assert len(c.fake.calls) == 2  # retry ONCE, then stop (tenacity does not retry as well)
-    assert all(call["alias"] == "general" for call in c.fake.calls)
 
 
 def test_extract_entities_records_answering_model(monkeypatch):
     c = _client(json.dumps({"entities": [{"name": "SycEval", "type": "Dataset"}], "relationships": []}),
                 monkeypatch)
-    c.fake.model = "openai/gpt-oss-120b"  # e.g. the Groq fallback when Gemini's daily quota runs out
+    c.fake.model, c.fake.slot = "openai/gpt-oss-120b", "secondary"  # e.g. after MAIN's daily quota ran out
     r = c.extract_entities("teks")
     assert r.status == "ok" and [e.name for e in r.knowledge.entities] == ["SycEval"]
-    assert c.last_model == "openai/gpt-oss-120b"
+    assert c.last_model == "openai/gpt-oss-120b" and c.last_slot == "secondary"
 
 
-def test_merge_decisions_use_dedup_alias_without_fallback(monkeypatch):
-    # Merge decisions must come from one model: the "dedup" alias never switches to Groq.
+def test_merge_decisions_parse_structured_output(monkeypatch):
     c = _client(json.dumps({"is_duplicate": True, "reason": "x", "merged_name": "B"}), monkeypatch)
     assert c.resolve_dedup("A", "Method", ["B"]).merged_name == "B"
     c2 = _client(json.dumps({"same_family": True, "canonical": "GPT", "reason": "x"}), monkeypatch)
     assert c2.resolve_family_merge("ChatGPT", [], "GPT", []).same_family is True
-    assert c.fake.calls[0]["alias"] == "dedup" and c2.fake.calls[0]["alias"] == "dedup"
 
 
 def test_merge_decision_parse_failure_is_conservative(monkeypatch):

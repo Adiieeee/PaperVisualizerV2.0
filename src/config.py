@@ -1,6 +1,7 @@
 import os
 import re
 import json
+from dataclasses import dataclass
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -8,9 +9,8 @@ from pydantic import BaseModel, Field, PrivateAttr
 from dotenv import load_dotenv
 load_dotenv()
 
+# Legacy variables: read only to fill the MAIN/SECONDARY slots when no LLM_*_MODEL is set (see load_llm_slots).
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-# LiteLLM (src/llm/llm_client.py): model names carry the provider prefix. Groq is optional — without a key
-# or a model, the "general" alias runs without a fallback.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini/gemini-flash-lite-latest"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL") or None
@@ -32,7 +32,91 @@ EMBEDDING_BATCH_SIZE = 16
 
 # --- Security limits (see docs/SECURITY.md). All hard limits live in code, not in the prompt. ---
 ANSWER_MAX_OUTPUT_TOKENS = 2048          # cap on the cost/latency of the final answer
-LLM_MIN_INTERVAL = 6.0                   # seconds between the STARTS of two LLM calls (~10 req/min, all threads)
+LLM_MIN_INTERVAL = 6.0                   # default seconds between the STARTS of two calls to one slot (~10 req/min)
+# A slot marked exhausted at query time (server/CLI) is tried again after this many seconds, so a long-running
+# server returns to MAIN once its quota resets. During a build an exhausted slot is never tried again.
+LLM_EXHAUSTED_RETRY = 3600.0
+
+
+# --- LLM slots (src/llm/llm_client.py) ---
+# Up to three models, tried in order MAIN -> SECONDARY -> TERTIARY. Each slot is configured with
+# LLM_<SLOT>_MODEL (a LiteLLM "provider/model" name), LLM_<SLOT>_API_KEY, and optionally LLM_<SLOT>_API_BASE
+# (an OpenAI-compatible or local endpoint), LLM_<SLOT>_MIN_INTERVAL and LLM_<SLOT>_MAX_TOKENS.
+LLM_SLOT_NAMES = ("main", "secondary", "tertiary")
+
+
+@dataclass(frozen=True)
+class LLMSlot:
+    name: str                    # main | secondary | tertiary
+    model: str                   # LiteLLM name, e.g. "gemini/gemini-flash-lite-latest"
+    api_key: Optional[str] = None
+    api_base: Optional[str] = None
+    min_interval: float = LLM_MIN_INTERVAL
+    max_tokens: int = ANSWER_MAX_OUTPUT_TOKENS  # cap on the final answer (reasoning models may need more)
+
+
+def _env_float(env, key: str, default: float) -> float:
+    raw = (env.get(key) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        print(f"WARNING: {key}={raw!r} bukan angka; dipakai default {default}.")
+        return default
+
+
+def _env_int(env, key: str, default: int) -> int:
+    raw = (env.get(key) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        print(f"WARNING: {key}={raw!r} bukan bilangan bulat; dipakai default {default}.")
+        return default
+
+
+def load_llm_slots(env=None) -> List[LLMSlot]:
+    """The active slots, in order. A slot is active when it has a model and a key or an API base (a local
+    server needs no key); an empty slot in the middle is skipped. Without any LLM_*_MODEL, the legacy
+    GEMINI_* / GROQ_* variables become MAIN / SECONDARY, so an old .env keeps working."""
+    env = os.environ if env is None else env
+    slots: List[LLMSlot] = []
+    configured = False
+    for name in LLM_SLOT_NAMES:
+        prefix = f"LLM_{name.upper()}_"
+        model = (env.get(prefix + "MODEL") or "").strip()
+        if not model:
+            continue
+        configured = True
+        key = (env.get(prefix + "API_KEY") or "").strip() or None
+        base = (env.get(prefix + "API_BASE") or "").strip() or None
+        if not key and not base:
+            print(f"WARNING: {prefix}MODEL diisi tapi {prefix}API_KEY/{prefix}API_BASE kosong; slot {name} dilewati.")
+            continue
+        slots.append(LLMSlot(
+            name=name, model=model, api_key=key, api_base=base,
+            min_interval=_env_float(env, prefix + "MIN_INTERVAL", LLM_MIN_INTERVAL),
+            max_tokens=_env_int(env, prefix + "MAX_TOKENS", ANSWER_MAX_OUTPUT_TOKENS),
+        ))
+    if configured:
+        if (env.get("GEMINI_API_KEY") or "").strip() or (env.get("GROQ_API_KEY") or "").strip():
+            print("[LLM] Catatan: LLM_*_MODEL diisi, jadi GEMINI_*/GROQ_* diabaikan.")
+        return slots
+
+    # Legacy mapping
+    gemini_key = (env.get("GEMINI_API_KEY") or "").strip()
+    if gemini_key:
+        slots.append(LLMSlot("main", (env.get("GEMINI_MODEL") or "").strip() or "gemini/gemini-flash-lite-latest",
+                             api_key=gemini_key))
+    groq_key, groq_model = (env.get("GROQ_API_KEY") or "").strip(), (env.get("GROQ_MODEL") or "").strip()
+    if groq_key and groq_model:
+        slots.append(LLMSlot("secondary" if slots else "main", groq_model, api_key=groq_key))
+    return slots
+
+
+LLM_SLOTS: List[LLMSlot] = load_llm_slots()
 
 # --- External background (src/query/external.py): Wikipedia (en), fallback arXiv ---
 # Only for definition questions (router flag `needs_background`) about a resolved entity of these types;

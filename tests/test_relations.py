@@ -42,17 +42,16 @@ def test_prompt_lists_exactly_the_llm_relations():
 def test_extraction_sends_llm_schema_and_returns_storage_model(monkeypatch):
     seen = {}
 
-    def fake_call_llm(messages, alias="general", schema=None, **kw):
+    def fake_call_llm(messages, schema=None, **kw):
         seen["schema"] = schema
         out = {"entities": [{"name": "SycEval", "type": "Paper"}, {"name": "Math QA", "type": "Task"}],
                "relationships": [{"source_entity": "SycEval", "target_entity": "Math QA",
                                   "relation_type": "addresses_task"}]}
         if kw.get("validate") is False:
-            return json.dumps(out), "gemini-test"
-        return schema.model_validate(out), "gemini-test"
+            return json.dumps(out), "gemini-test", "main"
+        return schema.model_validate(out), "gemini-test", "main"
 
     monkeypatch.setattr(svc, "call_llm", fake_call_llm)
-    monkeypatch.setattr(svc.time, "sleep", lambda s: None)
     k = svc.LLMService().extract_entities("teks", paper_title="SycEval").knowledge
     assert seen["schema"] is config.LLMExtractedKnowledge
     assert isinstance(k, config.ExtractedKnowledge)

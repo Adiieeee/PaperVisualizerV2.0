@@ -7,10 +7,10 @@ import os
 import pytest
 
 import main
-from src.config import DedupDecision, Entity, ExtractedKnowledge, FamilyDecision, PaperMeta, Relationship
+from src.config import DedupDecision, Entity, ExtractedKnowledge, FamilyDecision, LLMSlot, PaperMeta, Relationship
 from src.extraction import deduplicator as D
 from src.graph.builder import GraphBuilder
-from src.llm.llm_client import DailyQuotaExceededError
+from src.llm.llm_client import DailyQuotaExceededError, SlotChain
 from src.llm.llm_service import ExtractionResult
 
 DOC = "paper.pdf"
@@ -242,3 +242,123 @@ def test_reextract_flag_ignores_the_archive(env):
     env["llm"] = _FakeLLM()
     main.build_pipeline(reextract=True)
     assert env["llm"].extract_calls == 2
+
+
+# --- LLM slot exhausted mid-build: ask / stop / continue --- -----------------------------------------
+
+MAIN = LLMSlot("main", "gemini/gemini-flash-lite-latest", api_key="k")
+SECOND = LLMSlot("secondary", "groq/openai/gpt-oss-120b", api_key="g")
+
+
+class _ExhaustingLLM(_FakeLLM):
+    """MAIN runs out while extracting chunk `at` (the real SlotChain decides what happens next)."""
+
+    def __init__(self, chain, at=1):
+        super().__init__()
+        self.chain, self.at = chain, at
+
+    def extract_entities(self, text, paper_title=None):
+        if int(text.split()[-1]) == self.at and self.chain.active().name == "main":
+            self.chain.mark_exhausted(self.chain.active(), "kuota harian habis")  # asks, or raises BuildStoppedError
+        self.last_model = self.chain.active().model
+        self.chain.record_success()
+        return super().extract_entities(text, paper_title)
+
+
+@pytest.fixture
+def chain(monkeypatch):
+    c = SlotChain([MAIN, SECOND])
+    monkeypatch.setattr(main, "get_chain", lambda: c)
+    return c
+
+
+def test_user_stop_mid_extraction_keeps_progress(env, chain, monkeypatch):
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda p: prompts.append(p) or "s")
+    env["llm"] = _ExhaustingLLM(chain)
+    main.build_pipeline(on_exhausted="ask")
+    assert len(prompts) == 1 and "SECONDARY" in prompts[0]
+    assert list(_cache(env)) == [f"{DOC}_chunk_0"]  # chunk 0 saved, chunk 1 not done
+    assert env["llm"].dedup_calls == [] and env["saved_graphs"] == []
+    assert chain.mode == "query"  # the build's policy is reset afterwards
+
+    env["llm"] = _FakeLLM()  # the quota is back: the re-run extracts only the missing chunk
+    main.build_pipeline(on_exhausted="ask")
+    assert env["llm"].extract_calls == 1 and env["saved_graphs"]
+
+
+def test_user_continue_mid_extraction_finishes_on_next_slot(env, chain, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda p: "l")
+    env["llm"] = _ExhaustingLLM(chain)
+    main.build_pipeline(on_exhausted="ask")
+    assert env["saved_graphs"]
+    models = {e["model"] for e in _cache(env).values()}
+    assert models == {MAIN.model, SECOND.model}
+    out = capsys.readouterr().out
+    assert "tahap ekstraksi, chunk 2/2" in out and "lebih dari satu model" in out
+
+
+@pytest.mark.parametrize("policy, finished", [("stop", False), ("continue", True)])
+def test_on_exhausted_flag_never_asks(env, chain, monkeypatch, policy, finished):
+    monkeypatch.setattr("builtins.input", lambda p: pytest.fail("must not ask"))
+    env["llm"] = _ExhaustingLLM(chain)
+    main.build_pipeline(on_exhausted=policy)
+    assert bool(env["saved_graphs"]) is finished
+
+
+def test_no_slot_configured_stops_before_any_llm_call(env, monkeypatch):
+    monkeypatch.setattr(main, "get_chain", lambda: SlotChain([]))
+    env["llm"] = _FakeLLM()
+    main.build_pipeline()
+    assert getattr(env["llm"], "metadata_calls", 0) == 0
+
+
+class _Tty:
+    def __init__(self, tty):
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
+
+
+def test_default_policy_asks_only_in_a_terminal():
+    assert main.default_on_exhausted(_Tty(True)) == "ask"
+    assert main.default_on_exhausted(_Tty(False)) == "stop"
+
+
+def _decider(policy, answers, successes=1):
+    c = SlotChain([MAIN, SECOND])
+    c.successes = successes
+
+    def fake_input(prompt):
+        if not answers:
+            raise EOFError
+        return answers.pop(0)
+
+    return main.make_switch_decider(policy, {"text": "chunk 3/9"}, c, input_fn=fake_input)
+
+
+@pytest.mark.parametrize("answers, expected", [
+    (["l"], True), (["lanjut"], True), (["s"], False), (["stop"], False),
+    (["?", "l"], True),       # an unclear answer asks again
+    ([], False),              # EOF (no terminal) = stop
+])
+def test_ask_policy_answers(answers, expected):
+    assert _decider("ask", answers)(main.STAGE_EXTRACT, MAIN, SECOND, "kuota harian habis") is expected
+
+
+@pytest.mark.parametrize("stage", list(main.ASK_STAGES))
+def test_graph_stages_follow_the_policy(stage):
+    assert _decider("stop", [])(stage, MAIN, SECOND, "x") is False
+    assert _decider("continue", [])(stage, MAIN, SECOND, "x") is True
+
+
+@pytest.mark.parametrize("policy", main.ON_EXHAUSTED_CHOICES)
+def test_community_summaries_switch_automatically(policy):
+    assert _decider(policy, [])(main.STAGE_SUMMARIES, MAIN, SECOND, "x") is True
+
+
+def test_warning_says_whole_build_moves_when_nothing_succeeded_yet(capsys):
+    _decider("ask", ["s"], successes=0)(main.STAGE_METADATA, MAIN, SECOND, "API key ditolak")
+    out = capsys.readouterr().out
+    assert "sisa build memakai SECONDARY" in out and "dua model" not in out

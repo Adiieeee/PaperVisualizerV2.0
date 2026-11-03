@@ -2,10 +2,12 @@ import argparse
 import hashlib
 import os
 import json
+import sys
 from collections import Counter
 
 from src.ingestion.document import DocumentProcessor
 from src.llm.llm_service import LLMService, DailyQuotaExceededError, build_extraction_prompt
+from src.llm.llm_client import BuildStoppedError, get_chain
 from src.llm.embedding import EmbeddingClient
 from src.extraction.cleaner import clean_knowledge_list, preprocess_authors
 from src.extraction.deduplicator import HybridDeduplicator, extract_acronyms_from_texts, register_acronyms
@@ -97,11 +99,100 @@ def _vector_store_mismatch(chroma, embed):
 
 
 def _stop_for_quota(stage: str, exc: Exception):
-    """Daily quota exhausted after dedup. The extraction archive + dedup checkpoint still exist, so a re-run
-    after the quota resets skips both and repeats only the graph/community stages."""
-    print(f"\n[Build] Stopped during {stage}: {exc}")
-    print("[Checkpoint] Extraction archive + dedup checkpoint kept; re-run 'python main.py build' after the "
-          "quota resets (graph, family merge and community summaries are redone).")
+    """Quota exhausted (or the user stopped the build) after dedup. The extraction archive + dedup checkpoint
+    still exist, so a re-run skips both and repeats only the graph/community stages."""
+    if isinstance(exc, BuildStoppedError):
+        print(f"\n[Build] Dihentikan atas pilihan user saat {stage}. {exc}")
+    else:
+        print(f"\n[Build] Stopped during {stage}: {exc}")
+    print("[Checkpoint] Extraction archive + dedup checkpoint kept; re-run 'python main.py build' later "
+          "(graph, family merge and community summaries are redone).")
+
+
+# ──────────────────────────────────────────
+# LLM slot switching during a build
+# ──────────────────────────────────────────
+# What happens when the slot in use is exhausted mid-build (src/llm/llm_client.py, SlotChain build mode).
+ON_EXHAUSTED_CHOICES = ("ask", "stop", "continue")
+# Stage names (shown to the user). The first four shape the graph and are kept (paper_metadata.json,
+# extraction_cache.json, the dedup checkpoint), so switching models there is asked first. Community
+# summaries are rebuilt by every build and have no checkpoint: they switch automatically.
+STAGE_METADATA, STAGE_EXTRACT, STAGE_DEDUP, STAGE_FAMILY = "paper metadata", "ekstraksi", "dedup", "family merge"
+STAGE_SUMMARIES = "ringkasan komunitas"
+ASK_STAGES = (STAGE_METADATA, STAGE_EXTRACT, STAGE_DEDUP, STAGE_FAMILY)
+
+
+def default_on_exhausted(stdin=None) -> str:
+    """`ask` when a person can answer (an interactive terminal), otherwise `stop`."""
+    stdin = stdin if stdin is not None else sys.stdin
+    try:
+        return "ask" if stdin is not None and stdin.isatty() else "stop"
+    except (AttributeError, ValueError, OSError):
+        return "stop"
+
+
+def make_switch_decider(policy: str, progress: dict, chain, input_fn=None):
+    """The SlotChain callback: True = continue with the next slot, False = stop the build now."""
+
+    def decide(stage, old, new, reason) -> bool:
+        ask = input_fn or input
+        where = f"tahap {stage}" + (f", {progress['text']}" if progress.get("text") else "")
+        head = (f"[LLM] Slot {old.name.upper()} ({old.model}) tidak bisa dipakai lagi: {reason} ({where}).\n"
+                f"      Slot berikutnya: {new.name.upper()} ({new.model}).")
+        if stage not in ASK_STAGES:
+            print(f"\n{head}\n      Tahap ini tidak membentuk graph dan dibuat ulang setiap build: lanjut otomatis.")
+            return True
+        if policy == "continue":
+            print(f"\n{head}\n      --on-exhausted continue: lanjut dengan {new.name.upper()}.")
+            return True
+        if policy == "stop":
+            print(f"\n{head}\n      --on-exhausted stop: build dihentikan, progres tersimpan.")
+            return False
+        fresh = chain.successes == 0
+        print("\n" + "=" * 72)
+        print(head)
+        print()
+        print("  Peringatan: model yang berbeda bisa memberi hasil berbeda untuk input yang sama")
+        print("  (nama dan jumlah entitas/relasi, keputusan merge, gaya deskripsi).")
+        if fresh:
+            print(f"  Belum ada call yang berhasil di build ini: kalau lanjut, sisa build memakai "
+                  f"{new.name.upper()}")
+            print("  (hasil lama di arsip ekstraksi tetap dipakai).")
+        else:
+            print("  Kalau lanjut, graph build ini berisi hasil dari dua model.")
+        print(f"  Untuk menyeragamkan nanti: 'python main.py build --reextract' setelah slot "
+              f"{old.name.upper()} pulih.")
+        print("  Kalau berhenti, progres tersimpan; jalankan 'python main.py build' lagi nanti.")
+        print("=" * 72)
+        while True:
+            try:
+                answer = ask(f"Lanjut dengan {new.name.upper()} ({new.model})? [l]anjut / [s]top: ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return False
+            answer = answer.strip().lower()
+            if answer in ("l", "lanjut", "y", "ya", "c", "continue"):
+                return True
+            if answer in ("s", "stop", "n", "tidak", "berhenti"):
+                return False
+            print("Jawab 'l' (lanjut) atau 's' (stop).")
+
+    return decide
+
+
+def _print_model_summary(extraction_cache: dict, dedup_models: dict, summary_models: Counter):
+    """Which models produced this build, per stage. Warns when the graph mixes models."""
+    by_stage = {
+        STAGE_EXTRACT: Counter(e.get("model") or "?" for e in extraction_cache.values()),
+        STAGE_DEDUP: Counter(m or "?" for m in dedup_models.values()),
+        STAGE_SUMMARIES: summary_models,
+    }
+    print("[LLM] Model per tahap: " + "; ".join(
+        f"{stage}: {dict(c)}" for stage, c in by_stage.items() if c))
+    mixed = [stage for stage in (STAGE_EXTRACT, STAGE_DEDUP) if len(by_stage[stage]) > 1]
+    if mixed:
+        print(f"[LLM] Peringatan: {', '.join(mixed)} berisi hasil dari lebih dari satu model. Untuk menyeragamkan: "
+              f"'python main.py build --reextract' saat slot utama tersedia.")
 
 
 # ──────────────────────────────────────────
@@ -125,7 +216,14 @@ def _generate_visualization(graph, output_path: str = "data/processed/graph_visu
 # ──────────────────────────────────────────
 # Build Pipeline
 # ──────────────────────────────────────────
-def build_pipeline(reextract: bool = False):
+def build_pipeline(reextract: bool = False, on_exhausted: str = None):
+    try:
+        return _build_pipeline(reextract, on_exhausted)
+    finally:
+        get_chain().configure_query()  # the build's switch policy never outlives the build
+
+
+def _build_pipeline(reextract: bool, on_exhausted: str):
     print("=== Starting Build Pipeline ===")
     
     # 1. Ingestion
@@ -149,19 +247,36 @@ def build_pipeline(reextract: bool = False):
         print(f"\n[ERROR] {problem}")
         return
 
+    # LLM slots: a slot exhausted mid-build switches only after the user (or --on-exhausted) agrees.
+    chain = get_chain()
+    if not chain.slots:
+        print("\n[ERROR] Tidak ada slot LLM yang dikonfigurasi. Isi LLM_MAIN_MODEL + LLM_MAIN_API_KEY "
+              "(atau GEMINI_API_KEY) di .env; lihat .env.example.")
+        return
+    on_exhausted = on_exhausted or default_on_exhausted()
+    progress = {"text": ""}
+    chain.configure_build(make_switch_decider(on_exhausted, progress, chain))
+    print("[LLM] Slot: " + ", ".join(f"{s.name.upper()}={s.model}" for s in chain.slots)
+          + f" | slot habis di tengah build: {on_exhausted}")
+
     # 2a. Auto paper metadata (replaces the old hardcoded PAPER_METADATA): one LLM call per PDF
     #     extracts the title + popular model names, cached to JSON (resumable).
+    chain.stage = STAGE_METADATA
     paper_metadata = load_paper_metadata()
     first_chunk_of_doc = {}
     for c in chunks:
         first_chunk_of_doc.setdefault(c["doc_id"], c["text"])  # chunks are ordered; chunk_0 first
-    for doc_id, first_text in first_chunk_of_doc.items():
+    for i, (doc_id, first_text) in enumerate(first_chunk_of_doc.items(), 1):
         if doc_id not in paper_metadata:
             print(f"[PaperMeta] Extracting title + model names for {doc_id}...")
+            progress["text"] = f"paper {i}/{len(first_chunk_of_doc)}"
             try:
                 meta = llm.extract_paper_metadata(first_text)
                 paper_metadata[doc_id] = {"title": meta.title, "models": meta.models}
                 save_paper_metadata(paper_metadata)
+            except DailyQuotaExceededError as e:
+                _stop_for_quota(STAGE_METADATA, e)
+                return
             except Exception as e:
                 print(f"[PaperMeta] Failed for {doc_id}: {e}. Re-run to resume.")
                 return
@@ -191,11 +306,16 @@ def build_pipeline(reextract: bool = False):
     print(f"[Extract] {len(chunks) - len(pending_chunks)}/{len(chunks)} chunk dipakai ulang dari arsip; "
           f"{len(pending_chunks)} diekstrak.")
 
+    chain.stage = STAGE_EXTRACT
     for i, chunk in enumerate(pending_chunks, 1):
         print(f"Extracting knowledge from chunk {i}/{len(pending_chunks)} ({chunk['chunk_id']})...")
+        progress["text"] = f"chunk {i}/{len(pending_chunks)}"
         try:
             paper_title = paper_metadata.get(chunk["doc_id"], {}).get("title")  # B1: title injection
             result = llm.extract_entities(chunk["text"], paper_title=paper_title)
+        except DailyQuotaExceededError as e:
+            _stop_for_quota(STAGE_EXTRACT, e)
+            return
         except Exception as e:
             print(f"\n[ERROR] Failed on chunk {chunk['chunk_id']}: {e}")
             print("[Checkpoint] Progress saved. Re-run 'python main.py build' to resume.\n")
@@ -250,11 +370,13 @@ def build_pipeline(reextract: bool = False):
         print(f"[Checkpoint] Dedup resuming from knowledge item {dedup_resume_idx}/{len(knowledge_list)}")
 
     print("Deduplicating entities...")
+    chain.stage = STAGE_DEDUP
+    progress["text"] = f"lanjut dari item {dedup_resume_idx}/{len(knowledge_list)}" if dedup_resume_idx else ""
     try:
         dedup.process_extracted_knowledge(knowledge_list, resume_from_idx=dedup_resume_idx)
     except DailyQuotaExceededError as e:
-        # Dedup deliberately has no fallback (merge decisions must come from one model). The checkpoint is already
-        # saved by the deduplicator; a re-run after the quota resets continues from there.
+        # No usable slot left, or the user chose not to switch models mid-dedup. The checkpoint is already
+        # saved by the deduplicator; a re-run continues from there.
         print(f"\n[Dedup] Stopped: {e}")
         print(f"[Checkpoint] Dedup progress saved to {DEDUP_CHECKPOINT_PATH}.")
         return
@@ -268,6 +390,7 @@ def build_pipeline(reextract: bool = False):
     graph_builder.link_models_to_papers(paper_metadata)  # B2: link popular model names to papers
     graph_builder.reclassify_noncanonical_papers(paper_metadata)  # drop cited-paper leakage (e.g. NiN)
     graph_builder.link_entity_families()      # link versioned variants to a family node
+    chain.stage, progress["text"] = STAGE_FAMILY, ""
     try:
         graph_builder.merge_family_aliases(llm)  # merge families that are mentioned differently (ChatGPT vs GPT)
     except DailyQuotaExceededError as e:
@@ -283,8 +406,11 @@ def build_pipeline(reextract: bool = False):
           "the rest are outliers.")
 
     summaries = []
-    for c in communities:
+    summary_models = Counter()
+    chain.stage = STAGE_SUMMARIES
+    for i, c in enumerate(communities, 1):
         print(f"Summarizing community {c['community_id']} ({len(c['nodes'])} nodes)...")
+        progress["text"] = f"komunitas {i}/{len(communities)}"
         comm_text = analytics.community_context(c['nodes'])
         try:
             summary = llm.summarize_community(comm_text)
@@ -292,8 +418,9 @@ def build_pipeline(reextract: bool = False):
                 "community_id": c['community_id'],
                 "summary": summary
             })
+            summary_models[llm.last_model or "?"] += 1
         except DailyQuotaExceededError as e:
-            # Both Gemini AND Groq exhausted: stop, do not finish the build with incomplete summaries.
+            # Every slot exhausted: stop, do not finish the build with incomplete summaries.
             _stop_for_quota("community summarization", e)
             return
         except Exception as e:
@@ -345,6 +472,7 @@ def build_pipeline(reextract: bool = False):
         print(f"[Checkpoint] Cleared the dedup checkpoint (build complete; extraction archive kept: "
               f"{EXTRACTION_CACHE_PATH}).")
 
+    _print_model_summary(cache, dedup.decision_models, summary_models)
     print("=== Build Pipeline Complete ===")
 
     # 8. Generate the standalone visualization snapshot (not auto-opened).
@@ -379,6 +507,7 @@ GraphRAG Paper Explorer
 
   python main.py build                      Bangun knowledge graph dari PDF di data/raw/
   python main.py build --reextract          Sama, tapi abaikan arsip ekstraksi (ekstrak ulang semua)
+  python main.py build --on-exhausted stop  Jika slot LLM habis: ask (tanya) / stop / continue
   python main.py query -q "pertanyaan"      Tanya lewat terminal
 
 Perintah lain:
@@ -402,13 +531,16 @@ if __name__ == "__main__":
     parser.add_argument("--query", "-q", type=str, help="Question (for 'query' mode)")
     parser.add_argument("--reextract", action="store_true",
                         help="build: abaikan arsip ekstraksi dan ekstrak ulang semua chunk")
+    parser.add_argument("--on-exhausted", choices=ON_EXHAUSTED_CHOICES, default=None,
+                        help="build: jika slot LLM habis di tengah build: ask = tanya (default di terminal), "
+                             "stop = hentikan (default tanpa terminal), continue = lanjut ke slot berikutnya")
 
     args = parser.parse_args()
 
     if args.mode is None:
         print(USAGE)
     elif args.mode == "build":
-        build_pipeline(reextract=args.reextract)
+        build_pipeline(reextract=args.reextract, on_exhausted=args.on_exhausted)
     elif args.mode == "query":
         if not args.query:
             print('Error: mode "query" butuh pertanyaan.\n')

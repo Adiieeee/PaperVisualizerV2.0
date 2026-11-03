@@ -28,16 +28,15 @@ class _Seq:
     def __init__(self, outputs):
         self.outputs, self.calls = list(outputs), []
 
-    def __call__(self, messages, alias="general", schema=None, **kw):
-        self.calls.append({"alias": alias, "schema": schema, **kw})
+    def __call__(self, messages, schema=None, **kw):
+        self.calls.append({"schema": schema, **kw})
         assert kw.get("validate") is False and schema is not None  # the schema is still sent, raw text comes back
-        return self.outputs[len(self.calls) - 1], "gemini-test"
+        return self.outputs[len(self.calls) - 1], "gemini-test", "main"
 
 
 def _run(monkeypatch, outputs):
     seq = _Seq(outputs)
     monkeypatch.setattr(svc, "call_llm", seq)
-    monkeypatch.setattr(svc.time, "sleep", lambda s: None)
     return svc.LLMService().extract_entities("teks", paper_title=P), seq
 
 
