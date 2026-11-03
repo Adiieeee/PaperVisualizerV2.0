@@ -1,15 +1,19 @@
 """
 Manual test (uses the network + quota) for src/llm/llm_client.py. NOT part of pytest
 (pytest.ini: testpaths = tests). Run: PYTHONUTF8=1 python -m scripts.test_llm_client
-About 4 requests in total if Groq is not configured (3 Gemini + 1 fake key), about 6 if it is (+2 Groq).
+
+Checks every configured LLM slot on its own (one plain call + one structured ExtractedKnowledge call, so a
+model of your own, e.g. via OpenRouter or a local server, can be tried before a build), then simulates
+MAIN running out (no real request to MAIN) to check the switch to the next slot.
+About 2 requests per slot + 1 for the switch (if there are 2+ slots).
 """
 import logging
 
 from pydantic import BaseModel
 
-from src.config import ExtractedKnowledge, GEMINI_MODEL, GROQ_API_KEY, GROQ_MODEL
+from src.config import ExtractedKnowledge, LLM_SLOTS
 # llm_client must be imported before litellm: it is what disables the cost map download from GitHub.
-from src.llm.llm_client import LLMQuotaError, build_router, call_llm
+from src.llm.llm_client import BuildStoppedError, SlotChain, build_router, call_llm
 
 import litellm
 from litellm.integrations.custom_logger import CustomLogger
@@ -17,8 +21,6 @@ from litellm.integrations.custom_logger import CustomLogger
 logging.basicConfig(level=logging.INFO)
 for noisy in ("LiteLLM", "LiteLLM Router", "httpx"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
-
-GROQ_READY = bool(GROQ_API_KEY and GROQ_MODEL)
 
 
 class DedupDecision(BaseModel):
@@ -52,103 +54,71 @@ class _RequestSpy(CustomLogger):
             self.gen_config_keys.append(sorted(gen.keys()))
 
 
-class _GeminiDailyQuotaRouter:
-    """The real router, but calls to Gemini (alias dedup/general) are made to fail with a DAILY quota 429
-    without a real request. Calls to Groq (general_backup) are still real."""
+class _MainExhaustedRouter:
+    """The real router, but MAIN fails with a DAILY quota 429 without a real request."""
 
     def __init__(self, real):
         self.real = real
 
-    def get_model_names(self):
-        return self.real.get_model_names()
-
     def completion(self, model, **kwargs):
-        if model != "general_backup":
+        if model == "main":
             raise litellm.RateLimitError(
                 message="429 Quota exceeded for metric: GenerateRequestsPerDayPerProjectPerModel-FreeTier",
-                llm_provider="gemini", model=GEMINI_MODEL)
+                llm_provider="gemini", model="main")
         return self.real.completion(model=model, **kwargs)
 
 
-def test_1_basic_general():
-    out, model = call_llm(MESSAGES, alias="general")
-    print("[1] general OK, model:", model)
-    print(out[:200])
-
-
-def test_2_schema_dedup():
+def test_slot(slot, router):
+    chain = SlotChain([slot])
+    tag = slot.name.upper()
+    print(f"\n[{tag}] {slot.model}  (api_base: {slot.api_base or '-'}, min_interval: {slot.min_interval}s, "
+          f"max_tokens: {slot.max_tokens})")
+    print(f"[{tag}] supports_response_schema:", litellm.supports_response_schema(model=slot.model))
     spy = _RequestSpy()
     litellm.callbacks = [spy]
     try:
-        out, model = call_llm(MESSAGES, alias="dedup", schema=DedupDecision)
+        out, model, _ = call_llm(MESSAGES, schema=DedupDecision, router=router, chain=chain)
     finally:
         litellm.callbacks = []
-    print("[2] dedup + schema OK, model:", model, "hasil:", out)
-    print("    generationConfig keys yang dikirim:", spy.gen_config_keys)
-
-
-def test_3_schema_fallback_groq():
-    if not GROQ_READY:
-        print("[3] DILEWATI: GROQ_API_KEY/GROQ_MODEL belum diisi di .env")
-        return
-    # Force the fallback to Groq without using up the Gemini quota. mock_testing_fallbacks is no longer used:
-    # the fallback is no longer the Router's, but call_llm's (only when the daily quota runs out).
-    router = _GeminiDailyQuotaRouter(build_router())
-    out, model = call_llm(
-        MESSAGES,
-        alias="general",
-        schema=DedupDecision,
-        router=router,
-    )
-    print("[3] fallback OK, model:", model, "hasil:", out)
-
-
-def test_4_dedup_tidak_fallback():
-    # the dedup alias must not switch to Groq. Simulate a Gemini failure with a fake key.
-    if not GROQ_READY:
-        print("[4] catatan: Groq belum dikonfigurasi, jadi fallback memang tidak mungkin; "
-              "tes ini lemah sampai .env diisi")
-    router = build_router(gemini_key="key-palsu")
-    try:
-        call_llm(MESSAGES, alias="dedup", router=router)
-        print("[4] GAGAL: dedup seharusnya error, bukan sukses")
-    except LLMQuotaError:
-        print("[4] OK: LLMQuotaError (tanpa fallback)")
-    except Exception as e:
-        print("[4] OK: error tanpa fallback ->", type(e).__name__)
-    # And even when Gemini's DAILY quota runs out, dedup still stops (without a real request).
-    try:
-        call_llm(MESSAGES, alias="dedup", router=_GeminiDailyQuotaRouter(build_router()))
-        print("[4b] GAGAL: dedup seharusnya LLMQuotaError, bukan sukses lewat Groq")
-    except LLMQuotaError:
-        print("[4b] OK: kuota harian habis pada dedup -> LLMQuotaError, Groq tidak dipanggil")
-
-
-def test_5_schema_extraction():
+    print(f"[{tag}] schema DedupDecision OK, model: {model}, hasil: {out}")
+    if spy.gen_config_keys:
+        print(f"[{tag}]   generationConfig keys yang dikirim:", spy.gen_config_keys)
     # The riskiest production schema: nested $defs, Literal enum, Optional with a default.
-    out, model = call_llm(EXTRACT_MESSAGES, alias="general", schema=ExtractedKnowledge)
-    print(f"[5a] Gemini ExtractedKnowledge OK, model: {model}, "
+    out, model, _ = call_llm(EXTRACT_MESSAGES, schema=ExtractedKnowledge, router=router, chain=chain)
+    print(f"[{tag}] ExtractedKnowledge OK, model: {model}, "
           f"{len(out.entities)} entity / {len(out.relationships)} relasi")
-    print("     ", [(e.name, e.type) for e in out.entities])
-    if not GROQ_READY:
-        print("[5b] DILEWATI: GROQ_API_KEY/GROQ_MODEL belum diisi di .env")
+    print(f"[{tag}]  ", [(e.name, e.type) for e in out.entities])
+
+
+def test_switch(router):
+    if len(LLM_SLOTS) < 2:
+        print("\n[switch] DILEWATI: hanya satu slot yang dikonfigurasi")
         return
-    out, model = call_llm(EXTRACT_MESSAGES, alias="general", schema=ExtractedKnowledge,
-                          router=_GeminiDailyQuotaRouter(build_router()))
-    print(f"[5b] Groq ExtractedKnowledge OK, model: {model}, "
-          f"{len(out.entities)} entity / {len(out.relationships)} relasi")
-    print("     ", [(e.name, e.type) for e in out.entities])
+    fake = _MainExhaustedRouter(router)
+    # Query mode: moves on automatically (one real request to the next slot).
+    out, model, slot = call_llm(MESSAGES, schema=DedupDecision, router=fake, chain=SlotChain(LLM_SLOTS))
+    print(f"\n[switch] query: MAIN habis -> {slot.upper()} menjawab, model: {model}, hasil: {out}")
+    # Build mode, user says stop: no request to the next slot.
+    chain = SlotChain(LLM_SLOTS)
+    chain.configure_build(lambda stage, old, new, reason: False)
+    try:
+        call_llm(MESSAGES, router=fake, chain=chain)
+        print("[switch] GAGAL: build seharusnya berhenti")
+    except BuildStoppedError as e:
+        print(f"[switch] build + stop OK: {e}")
 
 
 if __name__ == "__main__":
-    print("GEMINI_MODEL:", GEMINI_MODEL)
-    print("GROQ_MODEL:", GROQ_MODEL or "(kosong)")
-    print("supports_response_schema(GEMINI_MODEL):", litellm.supports_response_schema(model=GEMINI_MODEL))
-    if GROQ_MODEL:
-        print("supports_response_schema(GROQ_MODEL):", litellm.supports_response_schema(model=GROQ_MODEL))
-    for t in (test_1_basic_general, test_2_schema_dedup, test_3_schema_fallback_groq,
-              test_4_dedup_tidak_fallback, test_5_schema_extraction):
+    if not LLM_SLOTS:
+        print("Tidak ada slot LLM yang dikonfigurasi (lihat .env.example).")
+        raise SystemExit(1)
+    router = build_router()
+    for s in LLM_SLOTS:
         try:
-            t()
-        except Exception as e:  # one failing test must not hide the results of the other tests
-            print(f"[{t.__name__}] ERROR {type(e).__name__}: {str(e)[:500]}")
+            test_slot(s, router)
+        except Exception as e:  # one failing slot must not hide the results of the others
+            print(f"[{s.name.upper()}] ERROR {type(e).__name__}: {str(e)[:500]}")
+    try:
+        test_switch(router)
+    except Exception as e:
+        print(f"[switch] ERROR {type(e).__name__}: {str(e)[:500]}")

@@ -190,7 +190,9 @@ def run_e2e(cases, graph_path, repeat=1):
     few cases should be judged on per-case pass rates over repeated runs, not on one run."""
     from src.engine import GraphRAGEngine
     from src.llm.llm_client import DailyQuotaExceededError
+    from src.config import LLM_SLOTS
     engine = GraphRAGEngine(graph_path)
+    first_slot = LLM_SLOTS[0].name if LLM_SLOTS else None
     passed, graded, errors, fallback = 0, 0, [], []
     per_case = {}  # id -> [passes, runs]
     total = len(cases) * repeat
@@ -198,7 +200,7 @@ def run_e2e(cases, graph_path, repeat=1):
     for c in cases:
         for r in range(1, repeat + 1):
             tag = c["id"] if repeat == 1 else f"{c['id']}#{r}"
-            engine.llm.last_model = None
+            engine.llm.last_model = engine.llm.last_slot = None
             try:
                 ans = engine.query(c["q"])
             except DailyQuotaExceededError:
@@ -235,12 +237,14 @@ def run_e2e(cases, graph_path, repeat=1):
             stats = per_case.setdefault(c["id"], [0, 0])
             stats[0] += int(ok)
             stats[1] += 1
-            # The last call of the case answered on the fallback provider: not comparable with a Gemini baseline.
-            model = engine.llm.last_model
-            on_fallback = bool(model) and "gemini" not in model.lower()
+            # The last call of the case was answered by a later slot than the first configured one: not
+            # comparable with a baseline measured on that first slot. Compared by slot, not by model name
+            # (the provider reports e.g. "gemini-3.5-flash-lite" for "gemini/gemini-flash-lite-latest").
+            model, slot = engine.llm.last_model, engine.llm.last_slot
+            on_fallback = slot is not None and slot != first_slot
             if on_fallback:
                 fallback.append(tag)
-            print(f"[{label:14}] {tag}: {c['q']}" + (f"  (model: {model})" if on_fallback else ""))
+            print(f"[{label:14}] {tag}: {c['q']}" + (f"  (slot: {slot}, model: {model})" if on_fallback else ""))
             if not ok:
                 print(f"    answer: {ans[:180]}...")
                 if leaked:
@@ -263,7 +267,8 @@ def run_e2e(cases, graph_path, repeat=1):
     if errors:
         print(f"  Errors (counted as failed): {len(errors)}: " + ", ".join(errors))
     if fallback:
-        print(f"  Answered by the fallback model, not comparable with a Gemini baseline: {len(fallback)}: "
+        print(f"  Answered by a fallback slot, not comparable with a baseline on the first slot "
+              f"({first_slot}): {len(fallback)}: "
               + ", ".join(fallback))
 
 

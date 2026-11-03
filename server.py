@@ -9,8 +9,9 @@ Run:
 It loads the graph + embeddings + LLM once, then opens http://127.0.0.1:8000 in
 your browser. Requires a completed build (data/processed/graph.graphml).
 
-Note: each chat message makes 2 LLM calls (Gemini, or Groq once Gemini's daily quota is
-gone), so it consumes daily free-tier quota — just like the CLI query. Budget stays $0 (local server, local embeddings).
+Note: each chat message makes 2 LLM calls on the active LLM slot (MAIN, moving on to SECONDARY/TERTIARY
+when a slot's quota is gone), so it consumes the same quota as the CLI query. With the default slots
+(Gemini free tier, optional Groq) the budget stays $0 (local server, local embeddings).
 
 Security (see docs/SECURITY.md): this server is for LOCAL use. Fixed Host allow-list, request guards
 (size/Content-Type/Origin/rate limit/concurrency), security headers + hash-based CSP,
@@ -49,7 +50,8 @@ _NOT_BUILT_HTML = "<h1>Graph not built. Run 'python main.py build' first.</h1>"
 MSG_INVALID = (
     f"Pertanyaan tidak valid. Pastikan tidak kosong dan maksimal {config.MAX_CHAT_QUERY_LENGTH} karakter."
 )
-MSG_QUOTA = "Kuota harian LLM habis. Coba lagi besok (kuota Gemini reset sekitar tengah malam waktu Pasifik)."
+MSG_QUOTA = ("Kuota semua model LLM yang dikonfigurasi sudah habis. Coba lagi nanti "
+             "(kuota Gemini free tier reset sekitar tengah malam waktu Pasifik).")
 MSG_EMPTY = "Model tidak menghasilkan jawaban (kemungkinan diblokir filter keamanan). Coba ubah pertanyaan Anda."
 MSG_ERROR = "Maaf, terjadi kesalahan saat memproses pertanyaan. Silakan coba lagi."
 
@@ -131,9 +133,11 @@ def main():
         logging.getLogger(name).setLevel(logging.INFO)
 
     # Configuration is validated only in the server (evaluate.py retrieval mode does not need a key).
-    if not config.GEMINI_API_KEY:
-        print("[Error] GEMINI_API_KEY belum diisi. Salin .env.example menjadi .env dan isi key Anda.")
+    if not config.LLM_SLOTS:
+        print("[Error] Belum ada model LLM. Salin .env.example menjadi .env lalu isi LLM_MAIN_MODEL + "
+              "LLM_MAIN_API_KEY (atau GEMINI_API_KEY).")
         return
+    print("[LLM] Slot: " + ", ".join(f"{s.name.upper()}={s.model}" for s in config.LLM_SLOTS))
     if not os.path.exists(GRAPH_PATH):
         print(f"[Error] {GRAPH_PATH} not found. Run 'python main.py build' first.")
         return

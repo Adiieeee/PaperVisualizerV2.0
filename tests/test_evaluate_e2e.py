@@ -10,17 +10,17 @@ from src.llm.llm_service import EmptyResponseError
 
 
 def _fake_engine(monkeypatch, answers):
-    """answers: {question: answer | Exception | (answer, model)}"""
+    """answers: {question: answer | Exception | (answer, model, slot)}"""
     class _Engine:
         def __init__(self, graph_path):
-            self.llm = types.SimpleNamespace(last_model=None)
+            self.llm = types.SimpleNamespace(last_model=None, last_slot=None)
 
         def query(self, q):
             a = answers[q]
             if isinstance(a, Exception):
                 raise a
-            text, model = a if isinstance(a, tuple) else (a, "gemini-flash-lite-latest")
-            self.llm.last_model = model
+            text, model, slot = a if isinstance(a, tuple) else (a, "gemini-flash-lite-latest", "main")
+            self.llm.last_model, self.llm.last_slot = model, slot
             return text
 
     monkeypatch.setattr(src.engine, "GraphRAGEngine", _Engine)
@@ -50,12 +50,20 @@ def test_daily_quota_stops_cleanly_with_partial_score(monkeypatch, capsys):
     assert "E2E OVERALL: 1/3" in out and "Not run: 2 case(s)" in out
 
 
-def test_answers_from_the_fallback_model_are_flagged(monkeypatch, capsys):
-    _fake_engine(monkeypatch, {"qa": ("pakai MedQuad", "openai/gpt-oss-120b"), "qb": "x", "qc": "tidak ada informasi"})
+def test_answers_from_a_fallback_slot_are_flagged(monkeypatch, capsys):
+    _fake_engine(monkeypatch, {"qa": ("pakai MedQuad", "openai/gpt-oss-120b", "secondary"), "qb": "x",
+                               "qc": ("tidak ada informasi", "gemini-3.5-flash-lite", "main")})
     evaluate.run_e2e(CASES, "g")
     out = capsys.readouterr().out
-    assert "(model: openai/gpt-oss-120b)" in out
-    assert "not comparable with a Gemini baseline: 1: a" in out
+    assert "(slot: secondary, model: openai/gpt-oss-120b)" in out
+    assert "not comparable with a baseline on the first slot (main): 1: a" in out
+
+
+def test_a_non_gemini_main_slot_is_not_flagged(monkeypatch, capsys):
+    # The old check flagged every model without "gemini" in its name, even when it was the only slot.
+    _fake_engine(monkeypatch, {"qa": ("pakai MedQuad", "glm-x", "main"), "qb": "x", "qc": "x"})
+    evaluate.run_e2e(CASES, "g")
+    assert "fallback slot" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("case, text, retrieval_ok, e2e_ok", [
@@ -98,10 +106,10 @@ def test_repeat_reports_per_case_rate_and_unstable_cases(monkeypatch, capsys):
 
     class _Engine:
         def __init__(self, graph_path):
-            self.llm = types.SimpleNamespace(last_model=None)
+            self.llm = types.SimpleNamespace(last_model=None, last_slot=None)
 
         def query(self, q):
-            self.llm.last_model = "gemini-flash-lite-latest"
+            self.llm.last_model, self.llm.last_slot = "gemini-flash-lite-latest", "main"
             return next(answers)
 
     monkeypatch.setattr(src.engine, "GraphRAGEngine", _Engine)
