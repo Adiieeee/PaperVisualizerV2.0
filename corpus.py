@@ -378,13 +378,18 @@ def cmd_audit(_args):
     from typing import get_args
     import networkx as nx
     from src import config
-    from src.security.sanitize import MAX_ENTITY_NAME_LENGTH, audit_text
+    from src.security.sanitize import MAX_ENTITY_NAME_LENGTH, audit_excerpt, audit_spans
 
-    findings = []  # (location, snippet, reason)
+    findings = []  # (location, reasons, excerpts around the matches)
 
-    def add(where, text, reasons):
-        if reasons:
-            findings.append((where, (text or "")[:70].replace("\n", " "), "; ".join(reasons)))
+    def add(where, text, spans):
+        if spans:
+            text = text or ""
+            excerpts = list(dict.fromkeys(audit_excerpt(text, a, b) for _reason, a, b in spans))
+            findings.append((where, "; ".join(reason for reason, _a, _b in spans), excerpts))
+
+    def unknown(text, reason):
+        return [(reason, 0, len(text))]
 
     graphml = PROCESSED / "graph.graphml"
     n_nodes = n_edges = n_chunks = 0
@@ -394,17 +399,17 @@ def cmd_audit(_args):
         known_rels = set(get_args(config.RELATION_TYPES)) | {"variant_of"}
         for n, d in G.nodes(data=True):
             n_nodes += 1
-            add(f"node '{str(n)[:30]}'", n, audit_text(n, MAX_ENTITY_NAME_LENGTH))
-            add(f"deskripsi node '{str(n)[:30]}'", d.get("description", ""), audit_text(d.get("description", ""), 1000))
+            add(f"node '{str(n)[:30]}'", n, audit_spans(n, MAX_ENTITY_NAME_LENGTH))
+            add(f"deskripsi node '{str(n)[:30]}'", d.get("description", ""), audit_spans(d.get("description", ""), 1000))
             if d.get("type") not in known_types:
-                add(f"node '{str(n)[:30]}'", str(d.get("type")), [f"tipe node tak dikenal: {d.get('type')!r}"])
+                add(f"node '{str(n)[:30]}'", str(d.get("type")), unknown(str(d.get("type")), f"tipe node tak dikenal: {d.get('type')!r}"))
         for u, v, d in G.edges(data=True):
             n_edges += 1
             add(f"deskripsi edge '{str(u)[:20]}'-'{str(v)[:20]}'", d.get("description", ""),
-                audit_text(d.get("description", ""), 1000))
+                audit_spans(d.get("description", ""), 1000))
             if d.get("relation") not in known_rels:
                 add(f"edge '{str(u)[:20]}'-'{str(v)[:20]}'", str(d.get("relation")),
-                    [f"relasi tak dikenal: {d.get('relation')!r}"])
+                    unknown(str(d.get("relation")), f"relasi tak dikenal: {d.get('relation')!r}"))
     else:
         print("[!] graph.graphml tidak ada — hanya chunk yang diperiksa.")
 
@@ -414,25 +419,27 @@ def cmd_audit(_args):
         docs = store.chunks_collection.get(include=["documents"])
         for cid, text in zip(docs.get("ids", []), docs.get("documents", [])):
             n_chunks += 1
-            add(f"chunk {cid}", text, audit_text(text, names=False))
+            add(f"chunk {cid}", text, audit_spans(text, names=False))
         summaries = store.community_collection.get(include=["documents"])
         for cid, text in zip(summaries.get("ids", []), summaries.get("documents", [])):
-            add(f"ringkasan komunitas {cid}", text, audit_text(text, names=False))
+            add(f"ringkasan komunitas {cid}", text, audit_spans(text, names=False))
 
     from src.config import EXTERNAL_CACHE_PATH
     from src.query.external import load_cache
     for name, entry in load_cache(EXTERNAL_CACHE_PATH).items():
         if entry.get("status") == "ok":
             add(f"konteks eksternal '{str(name)[:30]}'", entry.get("extract", ""),
-                audit_text(entry.get("extract", ""), names=False))
+                audit_spans(entry.get("extract", ""), names=False))
 
     print(f"Diperiksa: {n_nodes} node, {n_edges} edge, {n_chunks} chunk.")
     if not findings:
         print("[OK] Tidak ada temuan mencurigakan.")
         return
     print(f"[!] {len(findings)} temuan (hanya laporan; tidak ada yang diubah):")
-    for where, snippet, why in findings[:100]:
-        print(f"  - {where}: {why}\n      \"{snippet}\"")
+    for where, why, excerpts in findings[:100]:
+        print(f"  - {where}: {why}")
+        for excerpt in excerpts[:4]:
+            print(f"      \"{excerpt}\"")
     if len(findings) > 100:
         print(f"  ... dan {len(findings) - 100} lainnya.")
 
