@@ -30,7 +30,7 @@ EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "auto")  # auto | cpu | cuda
 EMBEDDING_MAX_SEQ_LENGTH = 1024  # a 2000-character chunk is ~500 tokens; never exceeds the model's own limit
 EMBEDDING_BATCH_SIZE = 16
 
-# --- Security limits (see docs/SECURITY.md). All hard limits live in code, not in the prompt. ---
+# --- Security limits (see "Security conventions" in CLAUDE.md). All hard limits live in code, not in the prompt. ---
 ANSWER_MAX_OUTPUT_TOKENS = 2048          # cap on the cost/latency of the final answer
 LLM_MIN_INTERVAL = 6.0                   # default seconds between the STARTS of two calls to one slot (~10 req/min)
 # A slot marked exhausted at query time (server/CLI) is tried again after this many seconds, so a long-running

@@ -13,7 +13,7 @@ Note: each chat message makes 2 LLM calls on the active LLM slot (MAIN, moving o
 when a slot's quota is gone), so it consumes the same quota as the CLI query. With the default slots
 (Gemini free tier, optional Groq) the budget stays $0 (local server, local embeddings).
 
-Security (see docs/SECURITY.md): this server is for LOCAL use. Fixed Host allow-list, request guards
+Security (see "Security conventions" in CLAUDE.md): this server is for LOCAL use. Fixed Host allow-list, request guards
 (size/Content-Type/Origin/rate limit/concurrency), security headers + hash-based CSP,
 generic errors to the client. Do not expose it to the internet.
 """
@@ -157,7 +157,8 @@ def main():
     print(f"Ready. Serving GraphRAG Explorer at http://{HOST}:{PORT}  (Ctrl+C to stop)")
 
     threading.Timer(1.2, lambda: webbrowser.open(f"http://{HOST}:{PORT}/")).start()
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    # server_header=False: no "server: uvicorn" header (a version banner helps nobody on a local tool).
+    uvicorn.run(app, host=HOST, port=PORT, log_level="warning", server_header=False)
 
 
 if __name__ == "__main__":

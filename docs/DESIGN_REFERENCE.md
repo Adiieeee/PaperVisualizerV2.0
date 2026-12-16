@@ -400,7 +400,7 @@ State is kept in plain variables inside `_PANEL_JS`: `currentHighlightedType`, `
 
 ## 13. Security constraints on the UI
 
-These are binding rules (details in `docs/SECURITY.md`); `tests/test_frontend.py` and `tests/test_frontend_browser.py`
+These are binding rules (details under "Security conventions" in `CLAUDE.md`); `tests/test_frontend.py` and `tests/test_frontend_browser.py`
 cover them.
 
 - Node names, descriptions and relation names come from LLM output over untrusted PDFs. Every graph-derived value that

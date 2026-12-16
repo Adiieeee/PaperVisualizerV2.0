@@ -1,5 +1,5 @@
 """
-Request-level controls for the local server (see docs/SECURITY.md). Pure ASGI, not BaseHTTPMiddleware,
+Request-level controls for the local server (see "Security conventions" in CLAUDE.md). Pure ASGI, not BaseHTTPMiddleware,
 so the body size can also be counted for *chunked* bodies and every check runs BEFORE the body is parsed
 by FastAPI/Pydantic (which runs before the handler — a check inside the handler can be bypassed by a
 deliberately invalid payload).

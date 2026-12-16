@@ -2,7 +2,7 @@
 Final-answer prompt assembler — the ONLY place where context + question are combined into a prompt.
 
 This module is deliberately free of heavy dependencies (no google-genai/torch) so it can be tested directly.
-Security rules (see docs/SECURITY.md): all text coming from the user or from documents goes through
+Security rules (see "Security conventions" in CLAUDE.md): all text coming from the user or from documents goes through
 `neutralize_tags()` before being interpolated; the content of context tags is treated as DATA, not instructions.
 Do not interpolate context into a prompt anywhere else.
 """
