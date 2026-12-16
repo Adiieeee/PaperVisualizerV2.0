@@ -240,14 +240,20 @@ ACRONYMS_PATH = "data/processed/acronyms.json"
 
 
 def load_paper_metadata() -> dict:
-    """Load the auto-generated {doc_id: {title, models}} map, or {} if not built yet."""
+    """Load the auto-generated {doc_id: {title, models}} map, or {} if not built yet. Every entry passes
+    sanitize_paper_meta: the file holds LLM output read from the PDFs, and one written before that check (or
+    edited by hand) must not put markup into Paper nodes, prompts or the UI."""
+    from src.security.sanitize import sanitize_paper_meta  # lazy, like the integrity imports below
     if not os.path.exists(PAPER_METADATA_PATH):
         return {}
     try:
         with open(PAPER_METADATA_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+            raw = json.load(f)
     except Exception:
         return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {doc_id: sanitize_paper_meta(meta, doc_id) for doc_id, meta in raw.items()}
 
 
 def save_paper_metadata(metadata: dict):

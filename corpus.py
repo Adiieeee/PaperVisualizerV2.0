@@ -195,7 +195,7 @@ def _wipe_current(verbose=True):
     removed = []
     for f in RAW.glob("*.pdf"):
         f.unlink(); removed.append(str(f))
-    for pattern in ("graph.graphml", "paper_metadata.json", "graph_visualization.html",
+    for pattern in ("graph.graphml", "manifest.json", "paper_metadata.json", "graph_visualization.html",
                     "similarity_debug*.csv", "checkpoint_*.json", "extraction_cache.json",
                     "extraction_models.json", "fact_embeddings.npz", "external_cache.json", "acronyms.json",
                     ACTIVE_CORPUS_FILE):
@@ -220,7 +220,7 @@ def cmd_clear(args):
 
     print("Akan MENGHAPUS korpus aktif:")
     print(f"  - {len(pdfs)} PDF di data/raw/")
-    print("  - graph.graphml, paper_metadata.json, chroma_db/, visualisasi, log & checkpoint")
+    print("  - graph.graphml, manifest.json, paper_metadata.json, chroma_db/, visualisasi, log & checkpoint")
     if not args.yes:
         if not (PROCESSED / "graph.graphml").exists():
             print("\n[!] Tidak ada graph.graphml — tidak ada hasil build yang hilang.")

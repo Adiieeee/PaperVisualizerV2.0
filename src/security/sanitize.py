@@ -11,6 +11,8 @@ NOTE: invisible and look-alike characters are built with chr(), NOT written as l
 source — literals vanish without a trace when copied, and some editing tools decode their escapes into
 literals. tests/test_sanitize.py keeps this source free of such characters.
 """
+import hashlib
+import os
 import re
 from typing import List, Optional, Tuple
 
@@ -136,6 +138,21 @@ def sanitize_entity_name(name: str) -> Optional[str]:
     if _SCRIPT_URL_RE.search(cleaned):
         return None
     return cleaned
+
+
+def sanitize_paper_meta(meta: dict, doc_id: str) -> dict:
+    """
+    One paper_metadata.json entry ({title, models}, written by the LLM from the paper's first page) through
+    sanitize_entity_name: the title becomes a Paper node and goes into every extraction prompt of the paper,
+    the models become node names. A rejected title falls back to the PDF's file name; rejected models are dropped.
+    """
+    meta = meta if isinstance(meta, dict) else {}
+    title = sanitize_entity_name(str(meta.get("title") or ""))
+    if title is None:
+        title = (sanitize_entity_name(os.path.splitext(doc_id)[0])
+                 or "Untitled paper " + hashlib.sha256(doc_id.encode("utf-8")).hexdigest()[:8])
+    models = [clean for clean in (sanitize_entity_name(str(m)) for m in (meta.get("models") or [])) if clean]
+    return {**meta, "title": title, "models": models}
 
 
 # --- Audit (read-only): used by `python corpus.py audit` ------------------------------------------

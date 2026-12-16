@@ -160,3 +160,11 @@ def test_evaluate_reads_the_active_corpus_cases(tree, tmp_path):
         evaluate.cases_path()
     path = _eval_file(tmp_path, "cnn", "[]")
     assert evaluate.cases_path() == str(path)
+
+
+def test_clear_deletes_the_manifest(tree):
+    # a stale manifest made the next engine start fail its integrity check (pentest 2026-12-16, F14)
+    _, processed = tree
+    corpus.cmd_clear(types.SimpleNamespace(yes=True))
+    assert not (processed / "manifest.json").exists()
+    assert sorted(p.name for p in processed.iterdir()) == [".gitkeep"]

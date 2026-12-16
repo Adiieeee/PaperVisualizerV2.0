@@ -362,3 +362,22 @@ def test_warning_says_whole_build_moves_when_nothing_succeeded_yet(capsys):
     _decider("ask", ["s"], successes=0)(main.STAGE_METADATA, MAIN, SECOND, "API key ditolak")
     out = capsys.readouterr().out
     assert "sisa build memakai SECONDARY" in out and "dua model" not in out
+
+
+def test_hostile_paper_metadata_is_sanitized_before_it_reaches_prompts_and_graph(env, monkeypatch):
+    saved, titles = [], []
+
+    class _HostileMeta(_FakeLLM):
+        def extract_paper_metadata(self, text):
+            return PaperMeta(title="SPIRAL <img src=x onerror=window.__pwn=1>", models=["<b>X</b>", "SPIRAL"])
+
+        def extract_entities(self, text, paper_title=None):
+            titles.append(paper_title)
+            return super().extract_entities(text, paper_title)
+
+    monkeypatch.setattr(main, "save_paper_metadata", lambda m: saved.append(json.loads(json.dumps(m))))
+    env["llm"] = _HostileMeta()
+    main.build_pipeline()
+    assert saved[0] == {DOC: {"title": "paper", "models": ["SPIRAL"]}}
+    assert set(titles) == {"paper"}
+    assert not any("<" in n for n in env["saved_graphs"][-1])

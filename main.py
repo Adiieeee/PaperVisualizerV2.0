@@ -20,6 +20,7 @@ from src.config import (
     COMMUNITY_MIN_SIZE, FACT_EMBEDDINGS_PATH, ExtractedKnowledge, LLMExtractedKnowledge, load_paper_metadata, save_acronyms,
     save_paper_metadata,
 )
+from src.security.sanitize import sanitize_paper_meta
 from src.security.integrity import (
     ArtifactIntegrityError, atomic_write_json, build_manifest, chroma_stats, write_manifest,
 )
@@ -272,7 +273,11 @@ def _build_pipeline(reextract: bool, on_exhausted: str):
             progress["text"] = f"paper {i}/{len(first_chunk_of_doc)}"
             try:
                 meta = llm.extract_paper_metadata(first_text)
-                paper_metadata[doc_id] = {"title": meta.title, "models": meta.models}
+                raw = {"title": meta.title, "models": meta.models}
+                paper_metadata[doc_id] = sanitize_paper_meta(raw, doc_id)
+                if paper_metadata[doc_id] != raw:
+                    print(f"[PaperMeta] Sebagian hasil ditolak sanitasi untuk {doc_id}: {raw!r} -> "
+                          f"{paper_metadata[doc_id]!r}. Cek PDF-nya dengan `python corpus.py audit` setelah build.")
                 save_paper_metadata(paper_metadata)
             except DailyQuotaExceededError as e:
                 _stop_for_quota(STAGE_METADATA, e)
