@@ -1,5 +1,5 @@
-# Direct dependencies, with compatible bounds (the tested version is in the note on the right).
-# For an installation identical to the tested one, see requirements/lock.txt.
+# Direct dependencies, with compatible bounds (the note on the right is the version first tested, on Windows).
+# Exact tested versions: requirements/lock-linux.txt (current setup) and requirements/lock-windows.txt.
 PyMuPDF>=1.28,<2             # tested 1.28.0
 litellm==1.104.0             # pinned exactly (supply chain: 1.82.7/1.82.8 were compromised); Gemini + Groq
 pydantic>=2.13,<3            # tested 2.13.4

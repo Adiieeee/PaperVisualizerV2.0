@@ -177,7 +177,7 @@ router) and return a fixed message.
 
 ## Requirements
 
-- **Python 3.14** (tested with 3.14.6 on Windows 11; other recent versions and OSes should work but are untested).
+- **Python 3.14** (tested with 3.14.10 on Linux (CachyOS) and 3.14.6 on Windows 11; macOS is untested).
 - A **Google AI Studio API key** (free, no credit card): <https://aistudio.google.com/apikey>, or a key for any
   other model LiteLLM supports.
 - Optional: a **Groq API key** (free) for the fallback: <https://console.groq.com/keys>.
@@ -193,16 +193,26 @@ git clone https://github.com/Adiieeee/PaperVisualizerV2.0.git
 cd PaperVisualizerV2.0
 
 python -m venv .venv
-# Windows:  .venv\Scripts\activate
-# macOS/Linux:  source .venv/bin/activate
+source .venv/bin/activate          # Linux/macOS, bash or zsh
+# source .venv/bin/activate.fish   # fish
+# .venv\Scripts\activate           # Windows
 
 pip install -r requirements.txt
 ```
 
 For running the tests, install the dev extras instead: `pip install -r requirements/dev.txt`.
-`requirements/lock.txt` lists the exact versions that were tested; it is a reference, not the install path.
+`requirements/lock-linux.txt` and `requirements/lock-windows.txt` list the exact versions that were tested on each
+OS; they are a reference, not the install path.
 
-**GPU (optional).** Replace the CPU build of PyTorch with a CUDA build, for example:
+**GPU (optional).** On **Linux**, the PyTorch wheel from PyPI already includes CUDA, so the installation above uses an
+NVIDIA GPU as is (tested on a GTX 1650). The CUDA libraries take about 3 GB; on a machine without an NVIDIA GPU you
+can skip them by installing the CPU build before `requirements.txt` (not tested in this project):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+```
+
+On **Windows**, PyPI's PyTorch is CPU-only; replace it with a CUDA build, for example:
 
 ```bash
 pip install torch==2.13.0+cu126 --index-url https://download.pytorch.org/whl/cu126
@@ -356,9 +366,9 @@ different corpus, or chunks from the previous papers will still be searchable.
 
 ### Retrieval and end-to-end evaluation
 
-`eval/eval_cases.json` (the `sycophancy` corpus) holds 73 hand-written questions (entity facts, relations, counting, themes, unanswerable and
-adversarial questions, prompt-injection attempts, and 11 held-out broad questions written before the code they test)
-with the keywords a correct answer must contain.
+Each corpus has its own hand-written questions (entity facts, relations, counting, themes, unanswerable and
+adversarial questions, prompt-injection attempts) with the keywords a correct answer must contain, taken from the
+paper text.
 
 ```bash
 python evaluate.py                                   # retrieval quality, free (no LLM calls)
@@ -367,21 +377,22 @@ python evaluate.py --e2e --only id1,id2 --repeat 3   # selected cases, 3 runs ea
 python evaluate.py --budget 80                       # experiment with a different context budget
 ```
 
-Current results on the 8-paper corpus:
+Current results on the `context-extension` corpus (4 papers on extending the context window of RoPE models:
+RoFormer, YaRN, LongRoPE, LongRoPE2; 257 nodes; 87 cases in `eval/eval_cases_context-extension.json`):
 
 | Metric | Score |
 |---|---|
-| Retrieval (right facts retrieved) | 49/54 = 91% (original cases 40/43, held-out 9/11) |
+| Retrieval (right facts retrieved) | 58/63 = 92% |
 | Guardrail (out-of-domain questions refused without an LLM call) | 5/5 |
-| End-to-end (final answer correct, 2 runs per case) | 147/166 = 89% (83 cases incl. 8 external-background cases at 16/16; 80% in one run before reranking and guardrails) |
+| End-to-end (final answer correct) | 79/87 = 91% (one run; 6 corrected cases rerun twice) |
 
-The remaining retrieval failures are documented limitations (see below). Gemini is not fully deterministic, so
-compare end-to-end changes with `--repeat` rather than one run.
+Gemini is not fully deterministic, so compare end-to-end changes with `--repeat` rather than one run.
 
-A second corpus, `cnn-klasik` (5 classic CNN papers: VGG, GoogLeNet, Highway Networks, ResNet, DenseNet; 261 nodes),
-has its own 78 cases in `eval/eval_cases_cnn-klasik.json`. With the supporting passages: retrieval 52/54 = 96%,
-guardrail 5/5, end-to-end 75/78 = 96% (one run); graph only: 47/54 and 69/78. The 8-paper results above were
-measured before the passages were added.
+Earlier corpora (their built data was lost when the project moved to Linux; their case files stay in `eval/`):
+`sycophancy` (8 papers, 446 nodes, `eval/eval_cases.json`): retrieval 49/54 = 91%, guardrail 5/5, end-to-end
+147/166 = 89% with 2 runs per case, measured before the supporting passages were added. `cnn-klasik` (5 classic CNN
+papers, 261 nodes, `eval/eval_cases_cnn-klasik.json`): with the supporting passages retrieval 52/54 = 96% and
+end-to-end 75/78 = 96% (one run); graph only 47/54 and 69/78.
 
 ### Unit and security tests
 
@@ -390,7 +401,7 @@ pip install -r requirements/dev.txt
 python -m pytest tests -q
 ```
 
-The suite (about 300 tests, ~30 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
+The suite (about 400 tests, ~10 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
 XSS escaping in the frontend, artifact integrity, extraction salvage, quota handling and retrieval logic.
 `tests/test_frontend_browser.py` runs in headless Chrome/Edge and is skipped if neither is installed (set
 `CHROME_PATH` to point to one).

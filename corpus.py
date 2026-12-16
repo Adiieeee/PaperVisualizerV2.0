@@ -178,7 +178,7 @@ def cmd_backup(args):
         "",
         "## Restore",
         "",
-        "```powershell",
+        "```bash",
         f"python corpus.py restore {name}",
         "```",
         "",
