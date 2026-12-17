@@ -9,6 +9,11 @@ Run:
 It loads the graph + embeddings + LLM once, then opens http://127.0.0.1:8000 in
 your browser. Requires a completed build (data/processed/graph.graphml).
 
+Environment (all optional; see `server_settings`):
+    SERVER_PORT=8000          port to listen on; the allowed Origins follow it
+    SERVER_HOST=127.0.0.1     or 0.0.0.0, only inside a container whose port is published to 127.0.0.1
+    SERVER_OPEN_BROWSER=1     0/off/false/no: do not open a browser tab (set in the Docker image)
+
 Note: each chat message makes 2 LLM calls on the active LLM slot (MAIN, moving on to SECONDARY/TERTIARY
 when a slot's quota is gone), so it consumes the same quota as the CLI query. With the default slots
 (Gemini free tier, optional Groq) the budget stays $0 (local server, local embeddings).
@@ -19,9 +24,11 @@ generic errors to the client. Do not expose it to the internet.
 """
 import logging
 import os
+import sys
 import threading
 import time
 import webbrowser
+from dataclasses import dataclass
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -41,7 +48,11 @@ from src.security.guards import (
 )
 
 GRAPH_PATH = "data/processed/graph.graphml"
-HOST, PORT = "127.0.0.1", 8000
+HOST, PORT = "127.0.0.1", 8000  # defaults; SERVER_HOST / SERVER_PORT override them (server_settings)
+# Bind addresses SERVER_HOST may name. 0.0.0.0 is for a container only: Docker publishes the port to the host,
+# and compose.yaml publishes it to 127.0.0.1. The Host allow-list (config.ALLOWED_HOSTS) is the same either way.
+BIND_HOSTS = ("127.0.0.1", "0.0.0.0")
+_FALSE_WORDS = ("0", "off", "false", "no")
 
 logger = logging.getLogger("graphrag.server")
 
@@ -74,10 +85,35 @@ def allowed_origins(port: int = PORT) -> list:
     return [f"http://{h}:{port}" for h in config.ALLOWED_HOSTS]
 
 
-def create_app(engine, html: str = _NOT_BUILT_HTML, *, limiter=None, gate=None) -> FastAPI:
+@dataclass(frozen=True)
+class ServerSettings:
+    host: str = HOST
+    port: int = PORT
+    open_browser: bool = True
+
+
+def server_settings(env=None) -> ServerSettings:
+    """Read SERVER_HOST / SERVER_PORT / SERVER_OPEN_BROWSER. Raises ValueError (Indonesian message) on bad values."""
+    env = os.environ if env is None else env
+    host = (env.get("SERVER_HOST") or HOST).strip()
+    if host not in BIND_HOSTS:
+        raise ValueError(f"SERVER_HOST hanya boleh {' atau '.join(BIND_HOSTS)} (didapat: {host!r}).")
+    raw_port = (env.get("SERVER_PORT") or str(PORT)).strip()
+    try:
+        port = int(raw_port)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise ValueError(f"SERVER_PORT harus angka 1-65535 (didapat: {raw_port!r}).")
+    open_browser = (env.get("SERVER_OPEN_BROWSER") or "1").strip().lower() not in _FALSE_WORDS
+    return ServerSettings(host=host, port=port, open_browser=open_browser)
+
+
+def create_app(engine, html: str = _NOT_BUILT_HTML, *, limiter=None, gate=None, port: int = PORT) -> FastAPI:
     """
     Build the app. `engine` only needs a `.query(str) -> str`. Kept separate from main() so it can be tested
-    without loading torch/the graph. `limiter`/`gate` can be injected by tests.
+    without loading torch/the graph. `limiter`/`gate` can be injected by tests. `port` is the port the browser
+    uses (the Origin it sends); with Docker the published host port must equal the container port.
     """
     # docs/redoc/openapi are disabled: the UI does not use them and they need not be visible.
     app = FastAPI(title="GraphRAG Explorer", docs_url=None, redoc_url=None, openapi_url=None)
@@ -114,7 +150,7 @@ def create_app(engine, html: str = _NOT_BUILT_HTML, *, limiter=None, gate=None) 
         ChatGuard,
         path="/api/chat",
         max_body_bytes=config.MAX_CHAT_BODY_BYTES,
-        allowed_origins=allowed_origins(),
+        allowed_origins=allowed_origins(port),
         limiter=limiter or SlidingWindowLimiter(config.CHAT_RATE_LIMIT_MAX, config.CHAT_RATE_LIMIT_WINDOW_SECONDS),
         gate=gate or ConcurrencyGate(config.CHAT_MAX_CONCURRENT),
     )
@@ -123,7 +159,8 @@ def create_app(engine, html: str = _NOT_BUILT_HTML, *, limiter=None, gate=None) 
     return app
 
 
-def main():
+def main() -> int:
+    """Start the server. Returns 1 when it cannot start (so a container exits with an error), else 0."""
     import networkx as nx
     import uvicorn
 
@@ -132,15 +169,20 @@ def main():
     for name in ("graphrag.server", "graphrag.security"):
         logging.getLogger(name).setLevel(logging.INFO)
 
+    try:
+        settings = server_settings()
+    except ValueError as e:
+        print(f"[Error] {e}")
+        return 1
     # Configuration is validated only in the server (evaluate.py retrieval mode does not need a key).
     if not config.LLM_SLOTS:
         print("[Error] Belum ada model LLM. Salin .env.example menjadi .env lalu isi LLM_MAIN_MODEL + "
               "LLM_MAIN_API_KEY (atau GEMINI_API_KEY).")
-        return
+        return 1
     print("[LLM] Slot: " + ", ".join(f"{s.name.upper()}={s.model}" for s in config.LLM_SLOTS))
     if not os.path.exists(GRAPH_PATH):
         print(f"[Error] {GRAPH_PATH} not found. Run 'python main.py build' first.")
-        return
+        return 1
 
     # Heavy imports (torch, chromadb) are deferred to here so `import server` is fast and testable.
     from src.engine import GraphRAGEngine
@@ -151,15 +193,23 @@ def main():
         engine = GraphRAGEngine(GRAPH_PATH)
     except ArtifactIntegrityError as e:
         print(f"\n[Error] {e}")
-        return
+        return 1
     html = GraphVisualizer(nx.read_graphml(GRAPH_PATH)).build_html()
-    app = create_app(engine, html)
-    print(f"Ready. Serving GraphRAG Explorer at http://{HOST}:{PORT}  (Ctrl+C to stop)")
+    app = create_app(engine, html, port=settings.port)
+    if settings.host != HOST:
+        print(f"[Peringatan] SERVER_HOST={settings.host}: server menerima koneksi dari semua antarmuka jaringan. "
+              "Ini hanya untuk container Docker yang port-nya dipublikasikan ke 127.0.0.1 (lihat compose.yaml), "
+              "jangan dipakai langsung di laptop.")
+    # The address to open is always the loopback one, also when the container listens on 0.0.0.0.
+    url = f"http://{HOST}:{settings.port}"
+    print(f"Ready. Serving GraphRAG Explorer at {url}  (Ctrl+C to stop)")
 
-    threading.Timer(1.2, lambda: webbrowser.open(f"http://{HOST}:{PORT}/")).start()
+    if settings.open_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url + "/")).start()
     # server_header=False: no "server: uvicorn" header (a version banner helps nobody on a local tool).
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning", server_header=False)
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning", server_header=False)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
