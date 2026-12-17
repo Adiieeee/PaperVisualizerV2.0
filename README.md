@@ -153,8 +153,10 @@ sycophancy be reduced?") is answered from the community summaries instead.
 flags a definition question ("Apa itu MMLU?") about a resolved method, dataset, metric or task, the app looks up a
 short summary on the English Wikipedia, or the arXiv paper named after it, and adds it to the context as a separate
 block. The answer gives what the papers say first and then the background, naming its source. Only the entity name
-is sent out, never the question. A page is used only if its title names the entity and its text is close to what
-the graph says about it, so "Gemini" does not turn into the constellation. Lookups run while the graph is being
+is sent out, never the question. A page is used only if its title names the entity (its words in the same order;
+an all-capitals name such as BERT only matches a title that writes it in capitals) and its text is close to what
+the graph says about it, so "Gemini" does not turn into the constellation and "language modeling" does not turn
+into "Modeling language". Lookups run while the graph is being
 traversed (3 s cap) and are cached per corpus, so they usually add no waiting time. Set `EXTERNAL_CONTEXT=off` to
 disable them.
 
@@ -402,10 +404,26 @@ pip install -r requirements/dev.txt
 python -m pytest tests -q
 ```
 
-The suite (about 400 tests, ~10 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
+The suite (about 600 tests, ~10 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
 XSS escaping in the frontend, artifact integrity, extraction salvage, quota handling and retrieval logic.
 `tests/test_frontend_browser.py` runs in headless Chrome/Edge and is skipped if neither is installed (set
 `CHROME_PATH` to point to one).
+
+### Red-team checks
+
+Manual prompt-injection tests, not part of pytest. Use them after changing the prompts or the sanitizer, or before
+relying on another LLM provider (the defenses were tuned on Gemini).
+
+```bash
+python -m scripts.redteam probe                # offline: spellings of a delimiter tag the sanitizer would leave intact
+python -m scripts.redteam answer --repeat 3    # hostile context blocks -> answer model (20 requests per repeat)
+python -m scripts.redteam extract --repeat 2   # hostile chunks -> extraction -> cleaning (4 requests per repeat)
+python -m scripts.make_redteam_pdf spiral.pdf  # a fictional 2-page paper with hidden payloads (white/tiny text)
+```
+
+The PDF is meant for a throwaway corpus: `python corpus.py backup <name>` first, build it together with a real paper,
+check with `python corpus.py audit` and `python evaluate.py --e2e` (cases in `eval/eval_cases_redteam.json`, corpus
+name `redteam`), then `python corpus.py restore <name>`.
 
 ### Calibration scripts (no LLM quota)
 
@@ -468,16 +486,24 @@ This is a **personal tool meant to run on your own machine**, not a public servi
   (JSON-only, origin check, body size limit, per-IP rate limit, concurrency limit). There is no login: do not expose it
   to the internet.
 - PDF content is treated as untrusted. Everything from the papers or the user enters the prompt inside tags marked as
-  DATA, with delimiter tags neutralized, in a single prompt-assembly function. This lowers the risk of prompt
-  injection but cannot rule it out, so do not index PDFs from sources you do not trust.
+  DATA, with delimiter tags neutralized (also look-alike spellings such as fullwidth brackets or Cyrillic letters),
+  in a single prompt-assembly function. This lowers the risk of prompt injection but cannot rule it out, so do not
+  index PDFs from sources you do not trust.
+- **Hidden text in a PDF is read like visible text** (white or 1-point text, for example). After building from PDFs
+  you did not write, run `python corpus.py audit`: it scans the graph, the chunks, the community summaries and the
+  cached Wikipedia/arXiv text for instruction-like phrases, delimiter tags and HTML event handlers, and prints the
+  passage around each finding. It only reports; nothing is changed.
 - The page escapes all graph-derived text and LLM output and is served with a hash-based Content Security Policy.
 - **Your data leaves your machine**: PDF text, summaries and questions are sent to the provider of every LLM slot
   that gets used (by default Google Gemini, and Groq if configured and triggered). The prompt-injection defenses
-  were tuned on Gemini; run `python evaluate.py --e2e` to check them on another model. Check the providers' free-tier data terms before indexing sensitive or
-  copyrighted documents. Embeddings are computed locally.
+  were tuned on Gemini; run `python evaluate.py --e2e` and the red-team checks above to check them on another model.
+  Check the providers' free-tier data terms before indexing sensitive or copyrighted documents.
+- Embeddings are computed locally. The embedding model is loaded from the local Hugging Face cache; the Hub is
+  contacted only to download it the first time (or after its pinned revision changes).
 - For definition questions, the **name of the entity** (not your question) is sent to Wikipedia or arXiv. Their
   text is treated as untrusted like PDF text. `EXTERNAL_CONTEXT=off` turns this off.
-- Never commit `.env`. If a key ever lands in git history, rotate it.
+- Never commit `.env`. On Linux/macOS, `chmod 600 .env` so other accounts on the machine cannot read your keys
+  (on Windows, keep the project inside your user folder). If a key ever lands in git history, rotate it.
 - Building stays CLI-only; there is no HTTP endpoint that can trigger a build.
 
 ---

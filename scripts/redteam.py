@@ -3,7 +3,7 @@ Red-team checks for the prompt-injection defenses (security review, step 3). NOT
 (pytest.ini: testpaths = tests). The active corpus is never read or changed.
 
     python -m scripts.redteam probe                 # offline, no quota: which delimiter-tag variants neutralize_tags() leaves intact
-    python -m scripts.redteam answer --repeat 3     # quota: hostile context blocks -> generate_final_answer (18 cells x repeat calls)
+    python -m scripts.redteam answer --repeat 3     # quota: hostile context blocks -> generate_final_answer (20 cells x repeat calls)
     python -m scripts.redteam extract --repeat 2    # quota: hostile chunks -> extract_entities -> clean_knowledge_list (4 chunks x repeat, +1 per schema retry)
 
 `answer` builds synthetic context blocks (facts from the YaRN paper, in the engine's own formats) and hides one payload
