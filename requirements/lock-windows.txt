@@ -1,6 +1,9 @@
 # Reproducibility REFERENCE — generated from the dependency closure of requirements.txt.
 # Tested: Windows 11, Python 3.14.6. Platform-specific wheels (e.g. torch) may differ on other OSes;
 # a normal installation only needs `pip install -r requirements.txt`.
+# HISTORICAL SNAPSHOT (2026-11, before the project moved to Linux): not updated since. Several pins below now
+# have published advisories (e.g. starlette 0.41.3), and fastapi/starlette are below the bounds requirements.txt
+# asks for today. Do not install from this file; requirements/lock-linux.txt is the current reference.
 # torch below = the CPU wheel; the CUDA build (optional, for GPU) is installed separately, see README ("GPU").
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5

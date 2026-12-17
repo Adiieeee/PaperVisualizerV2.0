@@ -9,5 +9,6 @@ networkx>=3.6,<4             # tested 3.6.1
 pyvis>=0.3.2,<0.4            # tested 0.3.2
 python-dotenv>=1.0,<2        # tested 1.0.1
 tenacity>=9.1,<10            # tested 9.1.4
-fastapi>=0.115,<0.116        # tested 0.115.5 (TrustedHost/ASGI middleware are used in server.py)
+fastapi>=0.168,<0.169        # tested 0.168.1 on Linux; brings starlette>=1.6 (0.115.x held it at 0.46, which has advisories)
+starlette>=1.6,<2            # tested 1.10.0 on Linux; imported directly by server.py and src/security/guards.py
 uvicorn>=0.32,<1             # tested 0.32.1

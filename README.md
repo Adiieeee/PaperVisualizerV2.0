@@ -202,7 +202,8 @@ pip install -r requirements.txt
 
 For running the tests, install the dev extras instead: `pip install -r requirements/dev.txt`.
 `requirements/lock-linux.txt` and `requirements/lock-windows.txt` list the exact versions that were tested on each
-OS; they are a reference, not the install path.
+OS; they are a reference, not the install path. The Windows one is a snapshot from November 2026 that is no longer
+updated (some of its pins now have published advisories); `pip install -r requirements.txt` works on Windows too.
 
 **GPU (optional).** On **Linux**, the PyTorch wheel from PyPI already includes CUDA, so the installation above uses an
 NVIDIA GPU as is (tested on a GTX 1650). The CUDA libraries take about 3 GB; on a machine without an NVIDIA GPU you
