@@ -1,0 +1,17 @@
+# Allow-list: the image gets the code and nothing else. Secrets (.env), corpora (data/, backups/), local docs,
+# .git and .venv can never end up in it, whatever else lands in the working tree.
+*
+!src/
+!scripts/
+!tests/
+!eval/
+!requirements/
+!requirements.txt
+!main.py
+!server.py
+!corpus.py
+!evaluate.py
+!pytest.ini
+!LICENSE
+**/__pycache__
+**/*.py[cod]

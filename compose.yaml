@@ -1,0 +1,73 @@
+# GraphRAG Paper Explorer with Docker Compose (see README, "Running with Docker").
+#
+#   docker compose up                                  # web app at http://127.0.0.1:8000
+#   docker compose run --rm app python main.py build   # any CLI command: main.py, corpus.py, evaluate.py, ...
+#   docker compose --profile dev run --rm test         # test suite (pytest + headless chromium), no network
+#   docker compose -f compose.yaml -f compose.gpu.yaml up   # NVIDIA GPU (needs the NVIDIA Container Toolkit)
+#
+# .env must exist (copy .env.example). Compose also reads it for SERVER_PORT / APP_UID / APP_GID below.
+
+name: paper-explorer
+
+x-build-args: &build-args
+  APP_UID: ${APP_UID:-1000}
+  APP_GID: ${APP_GID:-1000}
+
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+      args:
+        <<: *build-args
+        TORCH: cpu
+    image: paper-explorer:cpu
+    ports:
+      # Loopback only. Docker's port publishing bypasses the host firewall (ufw, firewalld), and the server has no
+      # login: "8000:8000" would open it to the whole network, where a non-browser client can fake the Host header.
+      # Host and container port must be the same number, because the Origin check is per port.
+      - "127.0.0.1:${SERVER_PORT:-8000}:${SERVER_PORT:-8000}"
+    environment:
+      SERVER_PORT: ${SERVER_PORT:-8000}
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups
+      - ./eval:/app/eval
+      # Read by the app's own load_dotenv(), like outside Docker, so the keys never show up in `docker inspect`.
+      # create_host_path: false makes a missing .env an error instead of an empty directory named .env.
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      # bge-m3 (~2.3 GB) is downloaded here on the first start and loaded offline afterwards.
+      - hf-cache:/home/app/.cache/huggingface
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    stdin_open: true
+    tty: true
+
+  test:
+    profiles: [dev]
+    build:
+      context: .
+      target: dev
+      args:
+        <<: *build-args
+        TORCH: cpu
+    image: paper-explorer:dev
+    # The suite needs no network and no corpus: it runs on the code baked into the image.
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+volumes:
+  hf-cache:

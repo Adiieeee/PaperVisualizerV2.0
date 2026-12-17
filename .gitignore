@@ -34,8 +34,10 @@ data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 
-# Corpus backups (build results kept so there is no need to rebuild)
-backups/
+# Corpus backups (build results kept so there is no need to rebuild). The empty folder is tracked so that
+# compose.yaml's bind mount finds it: Docker would create a missing one owned by root.
+backups/*
+!backups/.gitkeep
 
 # Local tooling / logs / test caches (contain local paths or users' question text)
 .claude/settings.local.json
