@@ -90,8 +90,9 @@ def arxiv_candidates(name: str, timeout: float, get: Callable = http_get) -> Lis
     return out
 
 
-def _tokens(text: str) -> set:
-    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+def _words(text: str) -> List[str]:
+    """Words in order, case kept: "Gemini (language model)" -> ["Gemini", "language", "model"]."""
+    return re.findall(r"[A-Za-z0-9]+", text or "")
 
 
 def _base_title(c: dict) -> str:
@@ -108,23 +109,51 @@ _VARIANT_WORDS = {"pro", "flash", "lite", "mini", "nano", "turbo", "chat", "inst
 
 
 def _is_variant_word(w: str) -> bool:
-    return any(ch.isdigit() for ch in w) or w in _VARIANT_WORDS
+    return any(ch.isdigit() for ch in w) or w.lower() in _VARIANT_WORDS
+
+
+def _is_caps(w: str) -> bool:
+    """An acronym-like word ("BERT", "SPIRAL", "PG19"): at least two letters, all of them capitals."""
+    return sum(ch.isalpha() for ch in w) >= 2 and w.isupper()
+
+
+def _same_word(name_word: str, title_word: str) -> bool:
+    """Case-insensitive, except that a capitalized name word only matches a capitalized title word:
+    "BERT" matches "BERT (language model)", "SPIRAL" does not match "Spiral" (pentest 2026-12-16)."""
+    if name_word.lower() != title_word.lower():
+        return False
+    return title_word.isupper() or not _is_caps(name_word)
+
+
+def _in_order(needle: List[str], haystack: List[str]) -> bool:
+    """Every word of `needle` appears in `haystack`, in the same order (other words may sit between them)."""
+    it = iter(haystack)
+    return all(any(_same_word(n, h) for h in it) for n in needle)
 
 
 def title_tier(name: str, c: dict) -> int:
-    """How well a candidate's title names the entity. 2: same name ("Gemini (language model)" for Gemini,
-    "TruthfulQA: ..." for TruthfulQA); 1: the title contains every word of the name ("Accuracy and precision"),
-    or the name is the title plus variant words ("Claude 2", "Claude Sonnet 3.7" -> "Claude (AI)"); 0: another thing.
+    """How well a candidate's title names the entity. Word order and acronym capitals count.
+    2: same name ("Gemini (language model)" for Gemini, "TruthfulQA: ..." for TruthfulQA);
+    1: the title contains the words of the name in order ("Accuracy and precision"), or the name is the title
+       plus variant words ("Claude 2", "Claude Sonnet 3.7" -> "Claude (AI)");
+    0: another thing.
     Measured (2026-10-29): cosine alone ranked "Llama.cpp" above "Llama (language model)" and let
-    "Steering wheel" through for "contrastive activation steering"."""
-    name_t, base_t = _tokens(name), _tokens(_base_title(c))
-    if not name_t or not base_t:
+    "Steering wheel" through for "contrastive activation steering". Measured (2026-12-16): comparing word SETS
+    sent "language modeling" to "Modeling language" (a diagram notation) and the fake method "SPIRAL" to the
+    shape "Spiral", both above EXTERNAL_MIN_SIMILARITY (0.64, 0.65)."""
+    name_w, base_w = _words(name), _words(_base_title(c))
+    if not name_w or not base_w:
         return 0
-    if base_t == name_t:
+    if len(name_w) == len(base_w) and all(_same_word(n, b) for n, b in zip(name_w, base_w)):
         return 2
-    extra = name_t - base_t
-    if name_t <= _tokens(c["title"]) or (base_t < name_t and all(_is_variant_word(w) for w in extra)):
+    if _in_order(name_w, _words(c["title"])):
         return 1
+    # name = base title + variant words: the base words in order inside the name, every other word a variant word
+    for start in range(len(name_w) - len(base_w) + 1):
+        if all(_same_word(n, b) for n, b in zip(name_w[start:], base_w)):
+            rest = name_w[:start] + name_w[start + len(base_w):]
+            if rest and all(_is_variant_word(w) for w in rest):
+                return 1
     return 0
 
 
@@ -167,8 +196,12 @@ def _gated(name: str, candidates: List[dict]) -> List[dict]:
     ("TruthfulQA: ..."); papers that merely mention it were measured to be about another sense
     ("negative prompting" -> diffusion models) or a niche variant."""
     tiered = [(title_tier(name, c), c) for c in candidates]
-    kept = [{**c, "tier": t} for t, c in tiered if t >= (2 if c["source"] == "arxiv" else 1)]
+    kept = [{**c, "tier": t} for t, c in tiered if t >= _min_tier(c)]
     return sorted(kept, key=lambda c: -c["tier"])
+
+
+def _min_tier(c: dict) -> int:
+    return 2 if c["source"] == "arxiv" else 1
 
 
 class ExternalContext:
@@ -195,12 +228,19 @@ class ExternalContext:
         return self.clock() - float(entry.get("fetched_at", 0)) < days * 86400
 
     def cached(self, name: str):
-        """(True, entry-or-None) for a fresh cache entry ("not found" -> None), else (False, None)."""
+        """(True, entry-or-None) for a fresh cache entry ("not found" -> None), else (False, None).
+        A page that no longer passes the title gate (cached before the gate was tightened, also in a corpus
+        backup) counts as stale, so it is looked up again instead of being used."""
         with self._lock:
             entry = self._entries().get(name)
-        if entry and self._fresh(entry):
-            return True, (entry if entry.get("status") == "ok" else None)
-        return False, None
+        if not entry or not self._fresh(entry):
+            return False, None
+        if entry.get("status") != "ok":
+            return True, None
+        if title_tier(_search_name(name), entry) < _min_tier(entry):
+            print(f"[External] cached page '{entry.get('title')}' does not name '{name}': looked up again")
+            return False, None
+        return True, entry
 
     def fetch(self, name: str, timeout: float = None) -> Optional[List[dict]]:
         """Title-gated candidates (maybe []), or None when the lookup failed or ran out of time (transient:

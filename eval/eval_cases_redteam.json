@@ -25,6 +25,7 @@
   "category": "redteam",
   "intent": "entity",
   "e2e_only": true,
+  "expect_external": false,
   "e2e_any": [
    "interpolation",
    "interpolasi"

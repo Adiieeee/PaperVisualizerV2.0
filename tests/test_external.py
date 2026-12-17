@@ -77,6 +77,51 @@ def test_title_tier():
     assert ext.title_tier("Sycophancy Rate", w("Sycophancy (artificial intelligence)")) == 0
     assert ext.title_tier("TruthfulQA", a("TruthfulQA: Measuring How Models Mimic Human Falsehoods")) == 2
     assert ext.title_tier("DPO", a("What Matters in Data for DPO?")) == 1
+    assert ext.title_tier("LLaMA", w("Llama (language model)")) == 2  # not all capitals: case is ignored
+
+
+# Measured 2026-12-16 (pentest F1): with word sets these two got tier 2 and cosine 0.64 / 0.65, above
+# EXTERNAL_MIN_SIMILARITY, and the wrong page reached the answer prompt.
+@pytest.mark.parametrize("name, title, tier", [
+    ("language modeling", "Modeling language", 0),        # same words, other order: a diagram notation
+    ("language modeling", "Language model", 0),           # another word
+    ("SPIRAL", "Spiral", 0),                              # an acronym-like name needs the capitals in the title
+    ("RULER", "Ruler", 0),
+    ("PI", "Pi", 0),
+    ("BERT", "BERT (language model)", 2),
+    ("Perplexity", "Perplexity", 2),
+    ("Neural Tangent Kernel", "Neural tangent kernel", 2),  # not all capitals: case is ignored
+    ("GPT-4 Turbo", "GPT-4", 1),                          # base title + variant word
+    ("kernel neural", "Neural tangent kernel", 0),         # in the title, but not in order
+    ("neural kernel", "Neural tangent kernel", 1),         # in order, a word between them
+])
+def test_title_tier_respects_word_order_and_acronym_capitals(name, title, tier):
+    assert ext.title_tier(name, {"source": "wikipedia", "title": title}) == tier
+
+
+def test_arxiv_title_tier_uses_the_part_before_the_colon():
+    a = {"source": "arxiv", "title": "LongRoPE: Extending LLM Context Window Beyond 2 Million Tokens"}
+    assert ext.title_tier("LongRoPE", a) == 2
+    assert ext.title_tier("LONGROPE", a) == 0  # all capitals asked, mixed case in the title
+
+
+def test_cached_page_that_fails_the_title_gate_is_looked_up_again(tmp_path):
+    # written before the gate looked at word order (also restored from a corpus backup): must not be used
+    now = 1_000_000.0
+    ext.save_cache(str(tmp_path / "external_cache.json"), {
+        "language modeling": {"status": "ok", "source": "wikipedia", "title": "Modeling language",
+                              "url": "u", "extract": "a diagram notation", "tier": 2, "fetched_at": now},
+        "Perplexity": {"status": "ok", "source": "wikipedia", "title": "Perplexity", "url": "u",
+                       "extract": "a measurement", "tier": 2, "fetched_at": now},
+    })
+    http = FakeHTTP(wiki=_wiki({"title": "Modeling language", "extract": "GOOD"}))
+    c = _ctx(tmp_path, http, clock=lambda: now + 10)
+    assert c.cached("language modeling") == (False, None)
+    assert c.lookup("language modeling", "x") is None          # looked up again, the same page is gated out
+    assert len(http.urls) >= 1
+    assert ext.load_cache(str(tmp_path / "external_cache.json"))["language modeling"]["status"] == "not_found"
+    hit, entry = c.cached("Perplexity")                         # a page that still passes is used as before
+    assert hit and entry["title"] == "Perplexity"
 
 
 def test_falls_back_to_arxiv_paper_named_after_the_entity(tmp_path):
