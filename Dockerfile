@@ -3,7 +3,8 @@
 # GraphRAG Paper Explorer. See README ("Running with Docker"); compose.yaml is the normal way to run it.
 #
 # Build args:
-#   TORCH=cpu (default)  torch 2.15.0+cpu from the PyTorch CPU index, no CUDA runtime (~1 GB less to download)
+#   TORCH=cpu (default)  torch 2.15.0+cpu from the PyTorch CPU index, no CUDA runtime (image 2.3 GB unpacked,
+#                        0.65 GB to download, against 6.9 GB / 3.4 GB for cuda)
 #   TORCH=cuda           torch exactly as in requirements/lock-linux.txt (PyPI wheel with the CUDA 13 runtime);
 #                        needs the NVIDIA Container Toolkit on the host, see compose.gpu.yaml
 #   APP_UID / APP_GID    uid/gid of the non-root user (default 1000): match the owner of ./data and ./.env on the

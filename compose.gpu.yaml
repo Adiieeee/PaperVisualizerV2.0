@@ -1,0 +1,24 @@
+# NVIDIA GPU variant (Linux with the NVIDIA Container Toolkit; Docker Desktop with WSL2 on Windows is untested):
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml up
+#   docker compose -f compose.yaml -f compose.gpu.yaml run --rm app python main.py build
+#
+# Builds paper-explorer:gpu with torch exactly as in requirements/lock-linux.txt (the PyPI wheel with the CUDA 13
+# runtime: 6.9 GB unpacked, 3.4 GB to download, against 2.3 / 0.65 GB for the CPU image) and gives the app service
+# the GPU; EMBEDDING_DEVICE=auto then picks it. Tested on a GTX 1650 4 GB (driver 620.85): the server holds
+# ~2.3 GB of VRAM; embedding the 85 chunks of a 4-paper corpus reserves up to ~3.5 GiB and is ~4.6x faster than CPU.
+# Everything else (mounts, port, hardening) comes from compose.yaml.
+
+services:
+  app:
+    build:
+      args:
+        TORCH: cuda
+    image: paper-explorer:gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
