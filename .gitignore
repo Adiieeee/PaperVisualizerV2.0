@@ -39,6 +39,9 @@ data/processed/*
 backups/*
 !backups/.gitkeep
 
+# Local Docker Compose override (e.g. mounting ~/.cache/huggingface, see README "Running with Docker")
+compose.override.yaml
+
 # Local tooling / logs / test caches (contain local paths or users' question text)
 .claude/settings.local.json
 logs/

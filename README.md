@@ -43,6 +43,7 @@ retrieving the relevant facts and passages and generating an answer from them.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
+- [Running with Docker](#running-with-docker)
 - [The web app](#the-web-app)
 - [Managing paper corpora](#managing-paper-corpora)
 - [Evaluation and tests](#evaluation-and-tests)
@@ -185,10 +186,13 @@ router) and return a fixed message.
 - Optional: a **Groq API key** (free) for the fallback: <https://console.groq.com/keys>.
 - About **2.5 GB of disk** for the embedding model (`BAAI/bge-m3`), downloaded on first run.
 - Optional: an NVIDIA GPU with ~3 GB VRAM makes embedding about 5× faster. CPU works fine.
+- Or, instead of installing Python: Docker Engine with Compose v2, see [Running with Docker](#running-with-docker).
 
 ---
 
 ## Installation
+
+Prefer not to install Python yourself? See [Running with Docker](#running-with-docker).
 
 ```bash
 git clone https://github.com/Adiieeee/PaperVisualizerV2.0.git
@@ -204,8 +208,9 @@ pip install -r requirements.txt
 
 For running the tests, install the dev extras instead: `pip install -r requirements/dev.txt`.
 `requirements/lock-linux.txt` and `requirements/lock-windows.txt` list the exact versions that were tested on each
-OS; they are a reference, not the install path. The Windows one is a snapshot from November 2026 that is no longer
-updated (some of its pins now have published advisories); `pip install -r requirements.txt` works on Windows too.
+OS. For a normal installation they are a reference; the Docker image installs `lock-linux.txt` exactly. The Windows
+one is a snapshot from November 2026 that is no longer updated (some of its pins now have published advisories);
+`pip install -r requirements.txt` works on Windows too.
 
 **GPU (optional).** On **Linux**, the PyTorch wheel from PyPI already includes CUDA, so the installation above uses an
 NVIDIA GPU as is (tested on a GTX 1650). The CUDA libraries take about 3 GB; on a machine without an NVIDIA GPU you
@@ -261,6 +266,8 @@ slot, including one with the extraction schema, so you can see whether a model h
 |---|---|---|
 | `EMBEDDING_DEVICE` | `auto` | `auto` (GPU if available), `cpu` or `cuda` |
 | `EXTERNAL_CONTEXT` | `on` | `off` disables the Wikipedia/arXiv background for definition questions |
+| `SERVER_PORT` | `8000` | Port of the web app (with Docker also the port published on `127.0.0.1`) |
+| `SERVER_OPEN_BROWSER` | `1` | `0` stops `python server.py` from opening a browser tab |
 
 Other tunables (chunk size, relevance thresholds, context budgets, request limits) live in `src/config.py` with
 comments explaining how each value was chosen.
@@ -310,6 +317,96 @@ python main.py query -q "Which datasets does SycEval use?"
 
 On Windows, if you see encoding errors, run Python in UTF-8 mode: `set PYTHONUTF8=1` (cmd) or
 `$env:PYTHONUTF8=1` (PowerShell).
+
+---
+
+## Running with Docker
+
+An alternative to the Python installation: the image holds Python 3.14.10 and the exact package versions of
+`requirements/lock-linux.txt`, while your papers, build outputs and backups stay in the project folder on your disk.
+Tested with Docker Engine 29.10 and Compose 5.8 on Linux (CachyOS, x86_64). Docker Desktop on Windows (WSL2 backend)
+and macOS should work the same way but has not been tested. The image is built locally from the `Dockerfile`; no
+prebuilt image is published.
+
+```bash
+git clone https://github.com/Adiieeee/PaperVisualizerV2.0.git
+cd PaperVisualizerV2.0
+cp .env.example .env      # then fill in your key (Windows: copy .env.example .env)
+docker compose up
+```
+
+The first start builds the image (0.65 GB of packages; about 6 minutes on a home connection) and downloads the
+embedding model (2.3 GB). Open <http://127.0.0.1:8000> when the log says `Ready`; later starts take well under a
+minute. Ctrl+C stops it. `docker compose up -d` runs it in the background (`docker compose logs -f` to follow,
+`docker compose down` to stop).
+
+Every command from [Usage](#usage) runs in a throwaway container with the same setup:
+
+```bash
+docker compose run --rm app python main.py build
+docker compose run --rm app python main.py query -q "Which datasets does YaRN use?"
+docker compose run --rm app python corpus.py backup my-corpus
+docker compose run --rm app python evaluate.py
+docker compose --profile dev run --rm test     # the test suite, without network access
+```
+
+As with `python server.py`, restart the app after a build or a corpus restore (`docker compose restart app`).
+
+**What `compose.yaml` sets up**
+
+- `data/`, `backups/` and `eval/` are mounted from the project folder, so PDFs go into `data/raw/` as usual.
+- `.env` is mounted read-only and read by the app itself, so the keys do not show up in `docker inspect`. Compose
+  refuses to start when `.env` does not exist.
+- The port is published on `127.0.0.1` only. Docker's port publishing bypasses host firewalls such as ufw and
+  firewalld, and the app has no login, so do not change it to `8000:8000`. For another port, set `SERVER_PORT` in
+  `.env`: compose uses the same number inside the container, which the chat endpoint's Origin check needs. Inside
+  the container the server listens on all interfaces (`SERVER_HOST=0.0.0.0`, set by the image); outside Docker,
+  leave `SERVER_HOST` unset.
+- The app runs as a non-root user, with a read-only root filesystem, no Linux capabilities and `no-new-privileges`.
+  That user has uid/gid 1000, the first account on most Linux systems, so the files it writes in `data/` belong to
+  you. If `id -u` or `id -g` prints another number, set `APP_UID`/`APP_GID` in `.env` and run `docker compose build`.
+- The embedding model is kept in the named volume `paper-explorer_hf-cache`: downloaded on the first start, loaded
+  offline afterwards. `docker compose down -v` deletes it.
+- No browser tab is opened (`SERVER_OPEN_BROWSER=0`).
+
+**Reusing a model you already downloaded (Linux).** If you ran the app outside Docker before, bge-m3 is already in
+`~/.cache/huggingface`. A `compose.override.yaml` next to `compose.yaml` (gitignored; Compose reads it automatically)
+mounts that folder instead of the volume and saves the 2.3 GB download:
+
+```yaml
+services:
+  app:
+    volumes:
+      - ~/.cache/huggingface:/home/app/.cache/huggingface
+```
+
+The folder must belong to the container user's uid (see `APP_UID`). Compose reads the override automatically only
+when no `-f` flag is given; with the GPU setup below, add `-f compose.override.yaml` yourself.
+
+**NVIDIA GPU (Linux).** Install the NVIDIA Container Toolkit, then register it with Docker. On Arch/CachyOS the
+package is `nvidia-container-toolkit`; for other distributions see
+[NVIDIA's install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+
+```bash
+sudo pacman -S nvidia-container-toolkit                              # Arch/CachyOS
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --gpus all python:3.14.10-slim-trixie nvidia-smi    # must list your GPU
+docker compose -f compose.yaml -f compose.gpu.yaml up
+```
+
+Pass the same two `-f` flags to `docker compose run`. The GPU image uses PyPI's PyTorch with the CUDA 13 runtime, so
+it is much larger: 6.9 GB unpacked and a 3.4 GB download, against 2.3 GB and 0.65 GB for the CPU image. Tested on a
+GTX 1650 4 GB (driver 620.85, toolkit 1.20.2): embedding is about 4.6× faster than in the CPU image, and the server
+holds about 2.3 GB of VRAM. On Windows, Docker Desktop with WSL2 can pass an NVIDIA GPU through as well (not tested).
+
+**Windows.** Clone the repository inside the WSL2 Linux filesystem (for example `~/PaperVisualizerV2.0` in Ubuntu)
+and run `docker compose` there, not from a folder under `C:\`. Bind mounts from the Windows filesystem are slow, and
+SQLite, which ChromaDB stores its data in, is known to have file-locking problems on such shared filesystems.
+
+**Removing it.** `docker compose down -v` removes the container, network and model volume;
+`docker image rm paper-explorer:cpu paper-explorer:dev paper-explorer:gpu` the images; `docker builder prune` the
+build cache. Your `data/`, `backups/` and `.env` are not touched.
 
 ---
 
@@ -404,10 +501,12 @@ pip install -r requirements/dev.txt
 python -m pytest tests -q
 ```
 
-The suite (about 600 tests, ~10 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
+The suite (about 630 tests, ~10 s) needs no network and no LLM quota. It covers prompt sanitization, request guards,
 XSS escaping in the frontend, artifact integrity, extraction salvage, quota handling and retrieval logic.
 `tests/test_frontend_browser.py` runs in headless Chrome/Edge and is skipped if neither is installed (set
-`CHROME_PATH` to point to one).
+`CHROME_PATH` to point to one); one XSS test also needs Node.js. With Docker,
+`docker compose --profile dev run --rm test` runs the whole suite in the image's `dev` variant (pytest, Chromium and
+Node.js included), without network access.
 
 ### Red-team checks
 
@@ -443,6 +542,8 @@ python -m scripts.test_llm_client                                        # live 
 ├── server.py               Web app (FastAPI): visualizer at /, chat at POST /api/chat
 ├── corpus.py               Backup / restore / clear / audit paper corpora
 ├── evaluate.py             Retrieval and end-to-end evaluation harness
+├── Dockerfile              Container image (CPU or CUDA build; runtime and dev variants)
+├── compose.yaml            Docker Compose setup (compose.gpu.yaml: NVIDIA GPU override)
 ├── src/
 │   ├── config.py           All settings, thresholds, entity/relation types, LLM schemas
 │   ├── engine.py           Query pipeline (routing → retrieval → answer)
@@ -458,7 +559,8 @@ python -m scripts.test_llm_client                                        # live 
 ├── eval/                   Evaluation questions and expected keywords, one file per corpus
 ├── docs/                   UI design reference (and local-only security notes)
 ├── data/raw/               Your PDFs (not committed)
-└── data/processed/         Build outputs (not committed)
+├── data/processed/         Build outputs (not committed)
+└── backups/                Corpus backups made by corpus.py (not committed)
 ```
 
 Build outputs in `data/processed/`:
@@ -485,6 +587,9 @@ This is a **personal tool meant to run on your own machine**, not a public servi
 - The server listens on `127.0.0.1` only, accepts only `localhost`/`127.0.0.1` as `Host`, and guards the chat endpoint
   (JSON-only, origin check, body size limit, per-IP rate limit, concurrency limit). There is no login: do not expose it
   to the internet.
+- With Docker, the server listens on all interfaces inside the container, and `compose.yaml` publishes the port on
+  the host's `127.0.0.1` only; keep it that way. The image never contains `.env` or your data (`.dockerignore` is an
+  allow-list), `.env` is mounted read-only, and the app runs as a non-root user on a read-only filesystem.
 - PDF content is treated as untrusted. Everything from the papers or the user enters the prompt inside tags marked as
   DATA, with delimiter tags neutralized (also look-alike spellings such as fullwidth brackets or Cyrillic letters),
   in a single prompt-assembly function. This lowers the risk of prompt injection but cannot rule it out, so do not
@@ -535,6 +640,12 @@ This is a **personal tool meant to run on your own machine**, not a public servi
 | Answers mention papers you removed | Old chunks are still in ChromaDB: `python corpus.py clear` (after `backup`) and rebuild |
 | Chat in the snapshot HTML says it cannot reach the server | Expected: the chat only works through `python server.py` |
 | Changes to the graph do not show up | Restart `server.py`; it loads the graph once at startup |
+| Docker: "bind source path does not exist: …/.env" | Create `.env` first: `cp .env.example .env` |
+| Docker: "port is already allocated" | Something else (for example `python server.py`) uses the port: stop it, or set `SERVER_PORT` in `.env` |
+| Docker: the page loads but the chat answers 403 | The port was remapped (e.g. `8080:8000`); set `SERVER_PORT` instead, so the host and the container use the same number |
+| Docker: "Permission denied" on `data/` or `.env` | Your uid/gid is not 1000: set `APP_UID`/`APP_GID` in `.env`, then `docker compose build` |
+| Docker: the stopped container shows `Exited (143)` | Normal: the server ends on the stop signal Docker sends |
+| Docker GPU: `could not select device driver "nvidia"` | The NVIDIA Container Toolkit is missing, or Docker was not restarted after `nvidia-ctk runtime configure` |
 
 ---
 

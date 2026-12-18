@@ -1,6 +1,8 @@
 # Reproducibility REFERENCE — generated from the dependency closure of requirements.txt.
 # Tested: CachyOS Linux (x86_64), Python 3.14.10, NVIDIA GTX 1650 4 GB (driver 620.85).
-# A normal installation only needs `pip install -r requirements.txt`.
+# A normal installation only needs `pip install -r requirements.txt`. The Dockerfile installs this file exactly
+# (--no-deps, then pip check; the CPU image takes torch from the CPU index and skips triton, nvidia-*, cuda-*),
+# so update it together with requirements.txt and rebuild the images.
 # torch below = the PyPI Linux wheel, which pulls the CUDA 13 runtime (nvidia-*, cuda-*, triton: ~3 GB on disk);
 # a CPU-only machine can install torch from https://download.pytorch.org/whl/cpu first, see README ("GPU").
 aiohappyeyeballs==2.7.1
